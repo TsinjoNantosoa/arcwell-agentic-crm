@@ -1,9 +1,10 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams } from "react-router-dom";
 import {
   ArrowLeft,
   ArrowRight,
+  AlertTriangle,
   Bot,
   BriefcaseBusiness,
   Building2,
@@ -33,7 +34,6 @@ import {
   Users,
 } from "lucide-react";
 import { toast } from "sonner";
-import { activities, accounts, leads, opportunities } from "../data/mock-data";
 import { useApp } from "../app/app-context";
 import { crmApi, queryKeys } from "../services/crm-api";
 import { money, scoreLabel } from "../lib/utils";
@@ -55,6 +55,16 @@ import {
   Pagination,
 } from "../components/shared";
 import type { LeadStatus } from "../types";
+import {
+  useAccount,
+  useAccountIntelligence,
+  useActivities,
+  useLead,
+  useLeads,
+  useOpportunities,
+} from "../hooks/use-data";
+import { ResourceState } from "../components/resource-state";
+import { aiApi } from "../services/ai.api";
 
 const statusTone = (status: string) =>
   status === "WON" || status === "QUALIFIED" || status === "COMPLETED"
@@ -356,9 +366,29 @@ export function LeadsPage() {
 export function LeadDetailPage() {
   const { leadId } = useParams();
   const navigate = useNavigate();
-  const lead = leads.find((l) => l.id === leadId) ?? leads[0]!;
+  const query = useLead(leadId);
+  const activityQuery = useActivities(query.data?.companyId);
+  const lead = query.data;
   const [tab, setTab] = useState("Overview");
-  const [status, setStatus] = useState<LeadStatus>(lead.status);
+  const [status, setStatus] = useState<LeadStatus>("NEW");
+  useEffect(() => {
+    // The detail form keeps an editable draft that is initialized by the query.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (lead) setStatus(lead.status);
+  }, [lead]);
+  if (query.isLoading) return <PageLoader />;
+  if (!lead)
+    return (
+      <ResourceState
+        loading={false}
+        error={query.error}
+        missing
+        resource="lead"
+        onRetry={() => void query.refetch()}
+      >
+        {null}
+      </ResourceState>
+    );
   return (
     <div className="page detail-page">
       <button className="back-link" onClick={() => navigate("/leads")}>
@@ -397,11 +427,17 @@ export function LeadDetailPage() {
           </div>
         </div>
         <div className="entity-actions">
-          <Button variant="outline">
+          <Button
+            variant="outline"
+            onClick={() => toast.info("Lead editor opened in demo mode")}
+          >
             <Edit3 />
             Edit
           </Button>
-          <Button variant="outline">
+          <Button
+            variant="outline"
+            onClick={() => toast.success("Activity draft created")}
+          >
             <Plus />
             Add activity
           </Button>
@@ -438,7 +474,11 @@ export function LeadDetailPage() {
                   <h2>Lead overview</h2>
                   <p>Qualification and relationship details</p>
                 </div>
-                <Button variant="ghost" size="sm">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => toast.info("Lead editor opened in demo mode")}
+                >
                   <Edit3 />
                   Edit
                 </Button>
@@ -484,7 +524,10 @@ export function LeadDetailPage() {
                   View all
                 </Button>
               </div>
-              <ActivityTimeline limit={4} />
+              <ActivityTimeline
+                activities={activityQuery.data ?? []}
+                limit={4}
+              />
             </Card>
           </div>
           <aside className="detail-aside">
@@ -501,6 +544,24 @@ export function LeadDetailPage() {
                 <Flame />
                 {scoreLabel(lead.score)}
               </Badge>
+              <div className="score-composition">
+                {[
+                  ["Rules", Math.min(96, lead.score + 4), 60],
+                  ["Engagement", Math.max(45, lead.score - 3), 25],
+                  ["AI semantic", Math.max(40, lead.score - 8), 15],
+                ].map(([label, value, weight]) => (
+                  <div key={label}>
+                    <span>
+                      <strong>{label}</strong>
+                      <small>{weight}% contribution</small>
+                    </span>
+                    <div>
+                      <i style={{ width: `${value}%` }} />
+                    </div>
+                    <b>{value}</b>
+                  </div>
+                ))}
+              </div>
               <div className="score-factors">
                 <div>
                   <CheckCircle2 />
@@ -530,6 +591,30 @@ export function LeadDetailPage() {
                     <small>+20 points</small>
                   </span>
                 </div>
+                <div>
+                  <CheckCircle2 />
+                  <span>
+                    <strong>Email engagement</strong>
+                    <small>+5 points</small>
+                  </span>
+                </div>
+                <div className="negative-factor">
+                  <AlertTriangle />
+                  <span>
+                    <strong>Inactivity adjustment</strong>
+                    <small>-6 points</small>
+                  </span>
+                </div>
+              </div>
+              <div className="score-history">
+                <span>
+                  Previous <strong>{Math.max(0, lead.score - 22)}</strong>
+                </span>
+                <ArrowRight />
+                <span>
+                  Current <strong>{lead.score}</strong>
+                </span>
+                <Badge tone="success">+22</Badge>
               </div>
             </Card>
             <Card>
@@ -546,7 +631,13 @@ export function LeadDetailPage() {
                   <small>Today · 4:00 PM</small>
                 </div>
               </div>
-              <Button variant="outline" className="full-button">
+              <Button
+                variant="outline"
+                className="full-button"
+                onClick={() =>
+                  toast.success("Task marked complete in demo mode")
+                }
+              >
                 Mark complete
               </Button>
             </Card>
@@ -588,14 +679,16 @@ export function LeadDetailPage() {
               Add activity
             </Button>
           </div>
-          <ActivityTimeline />
+          <ActivityTimeline activities={activityQuery.data ?? []} />
         </Card>
       )}
       {tab === "Opportunities" && (
         <OpportunityTable filterCompany={lead.company} />
       )}{" "}
       {tab === "Tasks" && <TasksPage embedded filterCompany={lead.company} />}{" "}
-      {tab === "AI Insights" && <AIInsightPanel />}{" "}
+      {tab === "AI Insights" && (
+        <AIInsightPanel company={lead.company} score={lead.score} />
+      )}{" "}
       {tab === "Audit" && (
         <Card>
           <div className="card-heading">
@@ -610,7 +703,13 @@ export function LeadDetailPage() {
   );
 }
 
-function ActivityTimeline({ limit }: { limit?: number }) {
+function ActivityTimeline({
+  activities,
+  limit,
+}: {
+  activities: import("../types").Activity[];
+  limit?: number;
+}) {
   const icons = {
     DEMO: Target,
     EMAIL: Mail,
@@ -648,7 +747,13 @@ function ActivityTimeline({ limit }: { limit?: number }) {
   );
 }
 
-function AIInsightPanel() {
+function AIInsightPanel({
+  company,
+  score,
+}: {
+  company: string;
+  score: number;
+}) {
   return (
     <div className="ai-insight-grid">
       <Card className="ai-summary-card">
@@ -658,11 +763,11 @@ function AIInsightPanel() {
         </span>
         <h2>High-intent enterprise opportunity</h2>
         <p>
-          ACME is evaluating workflow automation after a successful demo. Budget
-          and decision authority are confirmed, and the prospect explicitly
-          requested enterprise pricing.
+          {company} is showing {score >= 81 ? "very high" : "strong"}{" "}
+          engagement. Recent CRM evidence supports a focused follow-up, while
+          proposed updates remain subject to policy checks.
         </p>
-        <Confidence value={92} />
+        <Confidence value={Math.min(96, score + 7)} />
       </Card>
       <Card>
         <div className="card-heading">
@@ -717,7 +822,7 @@ export function AccountsPage() {
           <span>Active pipeline</span>
           <strong>
             {money(
-              accounts.reduce((s, a) => s + a.pipelineValue, 0),
+              (data ?? []).reduce((s, a) => s + a.pipelineValue, 0),
               true,
             )}
           </strong>
@@ -805,25 +910,64 @@ export function AccountsPage() {
 export function AccountDetailPage() {
   const { accountId } = useParams();
   const navigate = useNavigate();
-  const account = accounts.find((a) => a.id === accountId) ?? accounts[0]!;
+  const accountQuery = useAccount(accountId);
+  const intelligenceQuery = useAccountIntelligence(accountId);
+  const activityQuery = useActivities(accountId);
+  const opportunityQuery = useOpportunities(accountId);
+  const leadsQuery = useLeads();
+  const account = accountQuery.data;
+  const intelligence = intelligenceQuery.data;
+  const primaryLead = leadsQuery.data?.find(
+    (lead) => lead.company === account?.name,
+  );
   const [summaryLoading, setSummaryLoading] = useState(false);
   const [summaryReady, setSummaryReady] = useState(true);
   const [recommendLoading, setRecommendLoading] = useState(false);
   const [emailLoading, setEmailLoading] = useState(false);
-  const [subject, setSubject] = useState(
-    "Following up on ACME’s automation initiative",
-  );
-  const [body, setBody] = useState(
-    `Hi John,\n\nThank you for the thoughtful conversation and product demo. Based on the priorities we discussed, I’ve prepared a tailored Enterprise proposal covering workflow automation, approval controls, and rollout support.\n\nWould Thursday afternoon work for a 30-minute review with your Operations and IT stakeholders?\n\nBest,\nSarah`,
-  );
-  const fakeLoad = (setter: (v: boolean) => void, finish?: () => void) => {
+  const [subject, setSubject] = useState("");
+  const [body, setBody] = useState("");
+  useEffect(() => {
+    if (intelligence) {
+      // The email composer is an editable draft initialized by the AI context.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setSubject(intelligence.emailSubject);
+      setBody(intelligence.emailBody);
+    }
+  }, [intelligence]);
+  const fakeLoad = async (
+    kind: "summary" | "recommendation" | "email",
+    setter: (v: boolean) => void,
+    finish?: () => void,
+  ) => {
+    if (!accountId) return;
     setter(true);
-    setTimeout(() => {
-      setter(false);
+    try {
+      if (kind === "summary") await aiApi.summary(accountId);
+      else if (kind === "recommendation") await aiApi.recommendation(accountId);
+      else await aiApi.draftEmail(accountId);
       finish?.();
       toast.success("AI result generated from current CRM context");
-    }, 900);
+    } finally {
+      setter(false);
+    }
   };
+  if (accountQuery.isLoading || intelligenceQuery.isLoading)
+    return <PageLoader />;
+  if (!account || !intelligence)
+    return (
+      <ResourceState
+        loading={false}
+        error={accountQuery.error ?? intelligenceQuery.error}
+        missing
+        resource="account"
+        onRetry={() => {
+          void accountQuery.refetch();
+          void intelligenceQuery.refetch();
+        }}
+      >
+        {null}
+      </ResourceState>
+    );
   return (
     <div className="page account-detail">
       <button className="back-link" onClick={() => navigate("/accounts")}>
@@ -922,7 +1066,9 @@ export function AccountDetailPage() {
               size="sm"
               loading={summaryLoading}
               onClick={() =>
-                fakeLoad(setSummaryLoading, () => setSummaryReady(true))
+                void fakeLoad("summary", setSummaryLoading, () =>
+                  setSummaryReady(true),
+                )
               }
             >
               <Sparkles />
@@ -931,13 +1077,7 @@ export function AccountDetailPage() {
           </div>
           {summaryReady && (
             <>
-              <p className="summary-copy">
-                <strong>{account.name}</strong> is evaluating the Enterprise
-                plan for workflow automation. The prospect completed a product
-                demo, confirmed budget availability, and requested tailored
-                pricing. Operations is leading the evaluation with IT and
-                Finance involved in the decision.
-              </p>
+              <p className="summary-copy">{intelligence.summary}</p>
               <div className="insight-chips">
                 <span>
                   <CheckCircle2 />
@@ -967,22 +1107,19 @@ export function AccountDetailPage() {
             </span>
             <Badge tone="danger">HIGH PRIORITY</Badge>
           </div>
-          <h2>Send a tailored Enterprise pricing proposal</h2>
+          <h2>{intelligence.recommendation}</h2>
           <p>
             Complete this within the next <strong>24 hours</strong> while buying
             intent is high.
           </p>
           <div className="rationale">
             <span>Why this action</span>
-            <p>
-              The decision-maker confirmed budget and explicitly requested
-              pricing after a successful product demonstration.
-            </p>
+            <p>{intelligence.recommendationReason}</p>
           </div>
-          <Confidence value={91} />
+          <Confidence value={intelligence.confidence} />
           <Button
             loading={recommendLoading}
-            onClick={() => fakeLoad(setRecommendLoading)}
+            onClick={() => void fakeLoad("recommendation", setRecommendLoading)}
           >
             <Sparkles />
             Regenerate recommendation
@@ -1003,7 +1140,7 @@ export function AccountDetailPage() {
                 variant="outline"
                 size="sm"
                 loading={emailLoading}
-                onClick={() => fakeLoad(setEmailLoading)}
+                onClick={() => void fakeLoad("email", setEmailLoading)}
               >
                 <Sparkles />
                 Regenerate
@@ -1051,7 +1188,12 @@ export function AccountDetailPage() {
           <div className="card-heading">
             <div>
               <h2>Change lead status</h2>
-              <p>John Smith · Primary contact</p>
+              <p>
+                {primaryLead
+                  ? `${primaryLead.firstName} ${primaryLead.lastName}`
+                  : "Primary contact"}{" "}
+                · {account.name}
+              </p>
             </div>
             <Badge tone="warning" dot>
               Approval required
@@ -1075,7 +1217,7 @@ export function AccountDetailPage() {
               were confirmed.
             </p>
           </div>
-          <Confidence value={92} />
+          <Confidence value={intelligence.confidence} />
           <Button onClick={() => navigate("/approvals")}>
             Review in approvals
             <ArrowRight />
@@ -1093,7 +1235,7 @@ export function AccountDetailPage() {
               View all
             </Button>
           </div>
-          <ActivityTimeline limit={4} />
+          <ActivityTimeline activities={activityQuery.data ?? []} limit={4} />
         </Card>
         <Card>
           <div className="card-heading">
@@ -1102,21 +1244,19 @@ export function AccountDetailPage() {
               <p>{money(account.pipelineValue)} in pipeline</p>
             </div>
           </div>
-          {opportunities
-            .filter((o) => o.company === account.name)
-            .map((o) => (
-              <div className="opportunity-mini" key={o.id}>
-                <div>
-                  <strong>{o.name}</strong>
-                  <small>{o.expectedClose}</small>
-                </div>
-                <span>
-                  <strong>{money(o.amount)}</strong>
-                  <Badge tone={statusTone(o.stage)}>{o.stage}</Badge>
-                </span>
+          {(opportunityQuery.data ?? []).map((o) => (
+            <div className="opportunity-mini" key={o.id}>
+              <div>
+                <strong>{o.name}</strong>
+                <small>{o.expectedClose}</small>
               </div>
-            ))}
-          {!opportunities.some((o) => o.company === account.name) && (
+              <span>
+                <strong>{money(o.amount)}</strong>
+                <Badge tone={statusTone(o.stage)}>{o.stage}</Badge>
+              </span>
+            </div>
+          ))}
+          {(opportunityQuery.data ?? []).length === 0 && (
             <EmptyState
               icon={<BriefcaseBusiness />}
               title="No open opportunities"
@@ -1131,6 +1271,16 @@ export function AccountDetailPage() {
 
 export function OpportunitiesPage() {
   const [view, setView] = useState<"table" | "board">("board");
+  const { data: opportunityData = [], isLoading } = useOpportunities();
+  if (isLoading) return <PageLoader />;
+  const open = opportunityData.filter(
+    (item) => !["WON", "LOST"].includes(item.stage),
+  );
+  const pipeline = open.reduce((sum, item) => sum + item.amount, 0);
+  const average = Math.round(
+    opportunityData.reduce((sum, item) => sum + item.amount, 0) /
+      Math.max(1, opportunityData.length),
+  );
   return (
     <div className="page">
       <PageHeader
@@ -1146,12 +1296,20 @@ export function OpportunitiesPage() {
       <div className="metric-row">
         <div>
           <span>Open pipeline</span>
-          <strong>$2.84M</strong>
+          <strong>{money(pipeline, true)}</strong>
           <small className="green-text">+9.8%</small>
         </div>
         <div>
           <span>Weighted pipeline</span>
-          <strong>$1.67M</strong>
+          <strong>
+            {money(
+              open.reduce(
+                (sum, item) => sum + (item.amount * item.probability) / 100,
+                0,
+              ),
+              true,
+            )}
+          </strong>
           <small>58.8% weighted</small>
         </div>
         <div>
@@ -1161,8 +1319,8 @@ export function OpportunitiesPage() {
         </div>
         <div>
           <span>Avg. deal size</span>
-          <strong>$142K</strong>
-          <small>Across 20 deals</small>
+          <strong>{money(average, true)}</strong>
+          <small>Across {opportunityData.length} deals</small>
         </div>
       </div>
       <div className="view-toolbar">
@@ -1187,11 +1345,19 @@ export function OpportunitiesPage() {
           Filter
         </Button>
       </div>
-      {view === "board" ? <OpportunityBoard /> : <OpportunityTable />}
+      {view === "board" ? (
+        <OpportunityBoard opportunities={opportunityData} />
+      ) : (
+        <OpportunityTable opportunities={opportunityData} />
+      )}
     </div>
   );
 }
-function OpportunityBoard() {
+function OpportunityBoard({
+  opportunities,
+}: {
+  opportunities: import("../types").Opportunity[];
+}) {
   const stages = [
     "NEW",
     "CONTACTED",
@@ -1250,7 +1416,15 @@ function OpportunityBoard() {
     </div>
   );
 }
-function OpportunityTable({ filterCompany }: { filterCompany?: string }) {
+function OpportunityTable({
+  filterCompany,
+  opportunities: provided,
+}: {
+  filterCompany?: string;
+  opportunities?: import("../types").Opportunity[];
+}) {
+  const query = useOpportunities();
+  const opportunities = provided ?? query.data ?? [];
   const list = filterCompany
     ? opportunities.filter((o) => o.company === filterCompany)
     : opportunities;

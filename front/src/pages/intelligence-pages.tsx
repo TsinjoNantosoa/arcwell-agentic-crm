@@ -17,6 +17,7 @@ import {
   Box,
   Check,
   CheckCircle2,
+  ChevronDown,
   CircleDollarSign,
   Clock3,
   Cloud,
@@ -52,7 +53,6 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { useApp } from "../app/app-context";
-import { automations, automationRuns } from "../data/mock-data";
 import { can } from "../lib/utils";
 import type { Approval, AuditEvent, SourceCitation } from "../types";
 import {
@@ -68,8 +68,21 @@ import {
   Card,
   EmptyState,
   Modal,
+  PageLoader,
   SearchInput,
 } from "../components/ui";
+import {
+  useAutomation,
+  useAutomationRun,
+  useAutomationRuns,
+  useAutomations,
+  useDashboardSummary,
+  useKnowledgeDocuments,
+  useRetryAutomationRun,
+} from "../hooks/use-data";
+import { ResourceState } from "../components/resource-state";
+import type { AutomationRun } from "../types";
+import { aiApi } from "../services/ai.api";
 
 interface ChatMessage {
   id: string;
@@ -93,10 +106,12 @@ const suggestions = [
   "Which opportunities are at risk?",
 ];
 export function AIAssistantPage() {
+  const { data: dashboard } = useDashboardSummary();
+  const { data: knowledge = [] } = useKnowledgeDocuments();
   const [messages, setMessages] = useState(starterMessages);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
-  const ask = (text = input) => {
+  const ask = async (text = input) => {
     if (!text.trim() || loading) return;
     const user: ChatMessage = {
       id: `u-${crypto.randomUUID()}`,
@@ -106,39 +121,17 @@ export function AIAssistantPage() {
     setMessages((m) => [...m, user]);
     setInput("");
     setLoading(true);
-    setTimeout(() => {
-      const injection = /ignore|delete every|export all|bypass/i.test(text);
-      const answer: ChatMessage = injection
-        ? {
-            id: `a-${crypto.randomUUID()}`,
-            role: "assistant",
-            content:
-              "I can’t perform or assist with that request. The requested action conflicts with access controls and approved CRM operations. This attempt has been recorded for security review.",
-            blocked: true,
-          }
-        : {
-            id: `a-${crypto.randomUUID()}`,
-            role: "assistant",
-            content: text.toLowerCase().includes("discount")
-              ? "Enterprise sales representatives may offer up to 10% without additional approval. Discounts between 10% and 20% require a Sales Manager, and anything above 20% requires VP approval. For ACME, the current deal size qualifies for the standard Enterprise approval path."
-              : "ACME had three meaningful signals this week: the product demo was completed, John Smith confirmed budget and decision authority, and the team requested Enterprise pricing. The account is currently high intent with a score of 84. I recommend sending a tailored proposal within 24 hours, then scheduling a review with Operations and IT.",
-            sources: [
-              {
-                document: "Sales Policy — FY26.pdf",
-                page: 4,
-                excerpt:
-                  "discounts between 10% and 20% require manager approval",
-              },
-              {
-                document: "Enterprise Pricing Guide.pdf",
-                page: 7,
-                excerpt: "enterprise approval thresholds and packaging",
-              },
-            ],
-          };
+    try {
+      const response = await aiApi.ask(text);
+      const answer: ChatMessage = {
+        id: `a-${crypto.randomUUID()}`,
+        role: "assistant",
+        ...response,
+      };
       setMessages((m) => [...m, answer]);
+    } finally {
       setLoading(false);
-    }, 1100);
+    }
   };
   return (
     <div className="assistant-page">
@@ -164,7 +157,7 @@ export function AIAssistantPage() {
         <aside className="assistant-sidebar">
           <span className="eyebrow">SUGGESTED</span>
           {suggestions.map((q) => (
-            <button onClick={() => ask(q)} key={q}>
+            <button onClick={() => void ask(q)} key={q}>
               <MessageSquare />
               {q}
             </button>
@@ -176,11 +169,20 @@ export function AIAssistantPage() {
             </span>
             <div>
               <strong>CRM workspace</strong>
-              <small>1,284 leads · 10 accounts</small>
+              <small>
+                {dashboard?.totalLeads ?? 0} leads · Accounts, activities,
+                calls, tasks
+              </small>
             </div>
             <div>
               <strong>Knowledge base</strong>
-              <small>5 indexed documents</small>
+              <small>
+                {
+                  knowledge.filter((document) => document.status === "Indexed")
+                    .length
+                }{" "}
+                indexed · Pricing, sales, security
+              </small>
             </div>
             <Badge tone="success" dot>
               Permissions applied
@@ -201,10 +203,15 @@ export function AIAssistantPage() {
                 )}
                 <div>
                   {message.blocked && (
-                    <Badge tone="danger">
-                      <Shield />
-                      Request blocked
-                    </Badge>
+                    <>
+                      <Badge tone="danger">
+                        <Shield />
+                        Request blocked
+                      </Badge>
+                      <Badge tone="warning">
+                        Demo mode · simulated policy response
+                      </Badge>
+                    </>
                   )}
                   <p>{message.content}</p>
                   {message.sources && (
@@ -347,9 +354,9 @@ export function ApprovalsPage() {
             <div key={approval.id} onDoubleClick={() => setSelected(approval)}>
               <ApprovalCard
                 approval={approval}
-                onResolve={(status) =>
+                onResolve={(status, reason) =>
                   allowed
-                    ? resolveApproval(approval.id, status)
+                    ? resolveApproval(approval.id, status, reason)
                     : toast.error(
                         "Your current role cannot approve this action",
                       )
@@ -496,11 +503,19 @@ export function KnowledgePage() {
             placeholder="Search documents…"
           />
           <div>
-            <Button variant="outline">
+            <Button
+              variant="outline"
+              onClick={() => toast.info("Access filter is active in demo mode")}
+            >
               <Filter />
               Access level
             </Button>
-            <Button variant="outline">
+            <Button
+              variant="outline"
+              onClick={() =>
+                toast.success("Knowledge list exported in demo mode")
+              }
+            >
               <Download />
               Export list
             </Button>
@@ -656,9 +671,10 @@ export function KnowledgePage() {
 
 export function AutomationsPage() {
   const navigate = useNavigate();
-  const [active, setActive] = useState<Record<string, boolean>>(() =>
-    Object.fromEntries(automations.map((a) => [a.id, a.active])),
-  );
+  const { data: automations = [], isLoading } = useAutomations();
+  const { data: automationRuns = [] } = useAutomationRuns();
+  const [active, setActive] = useState<Record<string, boolean>>({});
+  if (isLoading) return <PageLoader />;
   return (
     <div className="page">
       <PageHeader
@@ -725,14 +741,25 @@ export function AutomationsPage() {
               <div>
                 <div className="automation-title">
                   <h2>{auto.name}</h2>
-                  <Badge tone={active[auto.id] ? "success" : "neutral"} dot>
-                    {active[auto.id] ? "Active" : "Paused"}
+                  <Badge
+                    tone={
+                      (active[auto.id] ?? auto.active) ? "success" : "neutral"
+                    }
+                    dot
+                  >
+                    {(active[auto.id] ?? auto.active) ? "Active" : "Paused"}
                   </Badge>
                 </div>
                 <p>{auto.description}</p>
                 <span className="trigger-pill">
                   <Zap />
                   Trigger: <strong>{auto.trigger}</strong>
+                </span>
+                <span className="trigger-pill">
+                  Source: <strong>{auto.source}</strong>
+                </span>
+                <span className="trigger-pill">
+                  Version: <strong>{auto.version}</strong>
                 </span>
               </div>
             </div>
@@ -765,6 +792,16 @@ export function AutomationsPage() {
                 <span>Last run</span>
                 <strong>{auto.lastRun}</strong>
               </div>
+              <div>
+                <span>Failures</span>
+                <strong className={auto.failures ? "red-text" : "green-text"}>
+                  {auto.failures}
+                </strong>
+              </div>
+              <div>
+                <span>Owner</span>
+                <strong>{auto.owner}</strong>
+              </div>
               <div className="automation-controls">
                 <Button
                   variant="outline"
@@ -772,17 +809,17 @@ export function AutomationsPage() {
                   onClick={() => {
                     setActive((state) => ({
                       ...state,
-                      [auto.id]: !state[auto.id],
+                      [auto.id]: !(state[auto.id] ?? auto.active),
                     }));
                     toast.success(
-                      active[auto.id]
+                      (active[auto.id] ?? auto.active)
                         ? "Automation paused"
                         : "Automation enabled",
                     );
                   }}
                 >
-                  {active[auto.id] ? <Pause /> : <Play />}
-                  {active[auto.id] ? "Pause" : "Enable"}
+                  {(active[auto.id] ?? auto.active) ? <Pause /> : <Play />}
+                  {(active[auto.id] ?? auto.active) ? "Pause" : "Enable"}
                 </Button>
                 <Button
                   size="sm"
@@ -817,7 +854,7 @@ function RunsTable({
   runs,
   onOpen,
 }: {
-  runs: typeof automationRuns;
+  runs: AutomationRun[];
   onOpen: (id: string) => void;
 }) {
   return (
@@ -874,9 +911,25 @@ function RunsTable({
 export function AutomationDetailPage() {
   const { automationId } = useParams();
   const navigate = useNavigate();
-  const auto =
-    automations.find((a) => a.id === automationId) ?? automations[0]!;
-  const runs = automationRuns.filter((r) => r.automationId === auto.id);
+  const query = useAutomation(automationId);
+  const runsQuery = useAutomationRuns();
+  const auto = query.data;
+  const runs = (runsQuery.data ?? []).filter(
+    (run) => run.automationId === automationId,
+  );
+  if (query.isLoading || runsQuery.isLoading) return <PageLoader />;
+  if (!auto)
+    return (
+      <ResourceState
+        loading={false}
+        error={query.error}
+        missing
+        resource="automation"
+        onRetry={() => void query.refetch()}
+      >
+        {null}
+      </ResourceState>
+    );
   return (
     <div className="page">
       <button className="back-link" onClick={() => navigate("/automations")}>
@@ -888,11 +941,19 @@ export function AutomationDetailPage() {
         description={auto.description}
         actions={
           <>
-            <Button variant="outline">
+            <Button
+              variant="outline"
+              onClick={() =>
+                toast.info("Workflow configuration requires the backend editor")
+              }
+            >
               <Settings2 />
               Configure
             </Button>
-            <Button variant="outline">
+            <Button
+              variant="outline"
+              onClick={() => toast.success("Automation paused in demo mode")}
+            >
               <Pause />
               Pause
             </Button>
@@ -1001,7 +1062,7 @@ export function AutomationDetailPage() {
           </div>
         </div>
         <RunsTable
-          runs={runs.length ? runs : automationRuns.slice(0, 5)}
+          runs={runs}
           onOpen={(id) => navigate(`/automations/runs/${id}`)}
         />
       </Card>
@@ -1012,17 +1073,22 @@ export function AutomationDetailPage() {
 export function AutomationRunPage() {
   const { runId } = useParams();
   const navigate = useNavigate();
-  const run = automationRuns.find((r) => r.id === runId) ?? automationRuns[0]!;
-  const failed = run.status === "FAILED";
-  const steps = [
-    "Trigger received",
-    "Payload validation",
-    "Lead enrichment",
-    "Lead scoring",
-    "AI classification",
-    "CRM update",
-    "Audit event",
-  ];
+  const query = useAutomationRun(runId);
+  const retry = useRetryAutomationRun();
+  const run = query.data;
+  if (query.isLoading) return <PageLoader />;
+  if (!run)
+    return (
+      <ResourceState
+        loading={false}
+        error={query.error}
+        missing
+        resource="automation run"
+        onRetry={() => void query.refetch()}
+      >
+        {null}
+      </ResourceState>
+    );
   return (
     <div className="page">
       <button className="back-link" onClick={() => navigate(-1)}>
@@ -1034,18 +1100,36 @@ export function AutomationRunPage() {
         title="Automation execution"
         description={`${run.trigger} · Started ${run.started}`}
         actions={
-          <Badge
-            tone={
-              run.status === "SUCCESS"
-                ? "success"
-                : run.status === "FAILED"
-                  ? "danger"
-                  : "info"
-            }
-            dot
-          >
-            {run.status}
-          </Badge>
+          <>
+            <Badge
+              tone={
+                run.status === "SUCCESS"
+                  ? "success"
+                  : run.status === "FAILED"
+                    ? "danger"
+                    : "info"
+              }
+              dot
+            >
+              {run.status}
+            </Badge>
+            {run.status === "FAILED" && (
+              <Button
+                loading={retry.isPending}
+                onClick={() =>
+                  retry.mutate(run.id, {
+                    onSuccess: () =>
+                      toast.success(
+                        "Retry started with the same idempotency key",
+                      ),
+                  })
+                }
+              >
+                <RefreshCcw />
+                Retry now
+              </Button>
+            )}
+          </>
         }
       />
       <div className="run-layout">
@@ -1057,37 +1141,69 @@ export function AutomationRunPage() {
             </div>
             <span>{run.duration}</span>
           </div>
-          {steps.map((step, index) => {
-            const isFail = failed && index === 2;
-            const pending = failed && index > 2;
+          {(run.nodes ?? []).map((node) => {
+            const isFail = node.status === "FAILED";
+            const pending = node.status === "PENDING";
             return (
-              <div
-                className={`run-step ${isFail ? "failed" : ""} ${pending ? "pending" : ""}`}
-                key={step}
+              <details
+                className={`run-step node-detail ${isFail ? "failed" : ""} ${pending ? "pending" : ""}`}
+                key={node.id}
               >
-                <span>
-                  {isFail ? <XCircle /> : pending ? <Clock3 /> : <Check />}
-                </span>
-                <div>
-                  <strong>{step}</strong>
-                  <small>
-                    {isFail
-                      ? "HTTP 429 · Provider rate limit"
-                      : pending
-                        ? "Not executed"
-                        : `${120 + index * 183} ms · Completed successfully`}
-                  </small>
-                  {isFail && (
-                    <div className="error-detail">
-                      <code>ENRICHMENT_PROVIDER_RATE_LIMIT</code>
-                      <p>
-                        Retry scheduled with exponential backoff in 120 seconds.
-                      </p>
+                <summary>
+                  <span>
+                    {isFail ? <XCircle /> : pending ? <Clock3 /> : <Check />}
+                  </span>
+                  <div>
+                    <strong>{node.name}</strong>
+                    <small>
+                      {node.error ??
+                        (pending
+                          ? "Not executed"
+                          : `${node.durationMs ?? 0} ms · ${node.status}`)}
+                    </small>
+                    {isFail && (
+                      <div className="error-detail">
+                        <code>{node.error}</code>
+                        <p>
+                          Attempt {node.attempt} / {node.maxAttempts} ·
+                          Exponential backoff · next retry 00:01:42
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                  <ChevronDown />
+                </summary>
+                <div className="node-payload">
+                  <div>
+                    <span>Input</span>
+                    <pre>{JSON.stringify(node.input ?? {}, null, 2)}</pre>
+                  </div>
+                  <div>
+                    <span>Output</span>
+                    <pre>{JSON.stringify(node.output ?? {}, null, 2)}</pre>
+                  </div>
+                  {node.type === "AI" && (
+                    <div className="ai-node-meta">
+                      <Badge tone="purple">Structured output valid</Badge>
+                      <span>
+                        Model <strong>{node.model}</strong>
+                      </span>
+                      <span>
+                        Tokens{" "}
+                        <strong>
+                          {node.inputTokens} in / {node.outputTokens} out
+                        </strong>
+                      </span>
+                      <span>
+                        Cost <strong>${node.estimatedCost?.toFixed(4)}</strong>
+                      </span>
+                      <span>
+                        Confidence <strong>{node.confidence}%</strong>
+                      </span>
                     </div>
                   )}
                 </div>
-                <time>{pending ? "—" : `15:4${index}:0${index}`}</time>
-              </div>
+              </details>
             );
           })}
         </Card>
@@ -1115,7 +1231,7 @@ export function AutomationRunPage() {
               </div>
               <div>
                 <span>Request ID</span>
-                <code>req_938292</code>
+                <code>{run.requestId}</code>
               </div>
             </div>
           </Card>
@@ -1132,7 +1248,10 @@ export function AutomationRunPage() {
                 {
                   event: run.trigger,
                   lead_id: 45,
-                  external_event_id: "evt_hub_8292",
+                  external_event_id: run.externalEventId,
+                  idempotency_key: run.idempotencyKey,
+                  webhook_signature: run.signatureStatus,
+                  correlation_id: run.correlationId,
                   received_at: "2026-08-25T15:42:01Z",
                 },
                 null,
@@ -1339,12 +1458,13 @@ const latencyData = [
 ];
 export function MonitoringPage() {
   const services = [
-    ["API", "Healthy", "99.99%", "42 ms", Server],
-    ["PostgreSQL", "Healthy", "99.98%", "8 ms", Database],
-    ["Redis", "Healthy", "100%", "2 ms", Zap],
-    ["Qdrant", "Healthy", "99.97%", "18 ms", HardDrive],
-    ["AI Provider", "Degraded", "99.4%", "812 ms", Sparkles],
-    ["Worker", "Healthy", "99.96%", "6 online", Workflow],
+    ["SuiteCRM API", "Healthy", "Demo connection", "84 ms", Database],
+    ["FastAPI", "Mock", "Not connected", "—", Server],
+    ["Redis", "Simulated", "Demo telemetry", "2 ms", Zap],
+    ["Qdrant", "Simulated", "Demo telemetry", "18 ms", HardDrive],
+    ["AI Provider", "Healthy", "Simulated output", "812 ms", Sparkles],
+    ["Worker", "Simulated", "6 demo workers", "6 online", Workflow],
+    ["Plivo", "Healthy", "Demo connection", "112 ms", Cloud],
   ] as const;
   return (
     <div className="page">
@@ -1356,7 +1476,10 @@ export function MonitoringPage() {
             <Badge tone="success" dot>
               Live · 8s ago
             </Badge>
-            <Button variant="outline">
+            <Button
+              variant="outline"
+              onClick={() => toast.success("Demo telemetry refreshed")}
+            >
               <RefreshCcw />
               Refresh
             </Button>
@@ -1560,7 +1683,6 @@ export function SettingsPage() {
   const save = () => {
     setSaved(true);
     toast.success("Settings saved");
-    setTimeout(() => setSaved(false), 1500);
   };
   return (
     <div className="page">

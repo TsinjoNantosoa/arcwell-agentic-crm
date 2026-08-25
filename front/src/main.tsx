@@ -7,6 +7,7 @@ import { AppProvider } from "./app/app-context";
 import { ErrorBoundary } from "./app/error-boundary";
 import { router } from "./app/router";
 import "./styles.css";
+import "./styles-v2.css";
 import { PageLoader } from "./components/ui";
 
 const queryClient = new QueryClient({

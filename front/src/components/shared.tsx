@@ -2,6 +2,8 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  ArrowRight,
+  Bot,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -10,6 +12,8 @@ import {
   ExternalLink,
   FileText,
   RotateCcw,
+  ShieldCheck,
+  Wrench,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
@@ -142,12 +146,13 @@ export function ApprovalCard({
   onResolve,
 }: {
   approval: Approval;
-  onResolve: (status: "APPROVED" | "REJECTED") => void;
+  onResolve: (status: "APPROVED" | "REJECTED", reason?: string) => void;
 }) {
   const [confirm, setConfirm] = useState<"APPROVED" | "REJECTED" | null>(null);
+  const [rejectionReason, setRejectionReason] = useState("");
   const complete = () => {
     if (confirm) {
-      onResolve(confirm);
+      onResolve(confirm, rejectionReason || undefined);
       toast.success(
         confirm === "APPROVED"
           ? "Action approved and audit event created"
@@ -180,6 +185,21 @@ export function ApprovalCard({
         </div>
         <span className="muted">{approval.requestedAt}</span>
       </div>
+      {approval.tool && (
+        <div className="approval-technical-strip">
+          <span>
+            <Wrench />
+            Tool <strong>{approval.tool}</strong>
+          </span>
+          <span>
+            <Bot />
+            Agent <strong>{approval.agent}</strong>
+          </span>
+          <Badge tone={approval.riskLevel === "HIGH" ? "danger" : "warning"}>
+            Risk {approval.riskLevel}
+          </Badge>
+        </div>
+      )}
       <div className="value-change">
         <div>
           <small>Current</small>
@@ -195,6 +215,80 @@ export function ApprovalCard({
         <span>AI rationale</span>
         <p>{approval.reason}</p>
       </div>
+      {approval.evidence && (
+        <div className="approval-evidence">
+          <span>CRM Evidence</span>
+          <div>
+            {approval.evidence.map((item) => (
+              <small key={item}>
+                <Check />
+                {item}
+              </small>
+            ))}
+          </div>
+        </div>
+      )}
+      {approval.policyChecks && (
+        <details className="approval-policy">
+          <summary>
+            <span>
+              <ShieldCheck />
+              Policy checks
+            </span>
+            <Badge tone="warning">{approval.policyChecks.length} checks</Badge>
+          </summary>
+          <div>
+            {approval.policyChecks.map((check) => (
+              <p key={check.label} className={check.status.toLowerCase()}>
+                {check.status === "PASSED" ? <Check /> : <AlertTriangle />}
+                <span>
+                  {check.label}
+                  <small>{check.detail}</small>
+                </span>
+                <Badge tone={check.status === "PASSED" ? "success" : "warning"}>
+                  {check.status}
+                </Badge>
+              </p>
+            ))}
+          </div>
+        </details>
+      )}
+      {approval.toolArguments && (
+        <details className="tool-arguments">
+          <summary>
+            Tool arguments <code>{approval.requestId}</code>
+          </summary>
+          <pre>{JSON.stringify(approval.toolArguments, null, 2)}</pre>
+        </details>
+      )}
+      <div className="execution-flow">
+        {[
+          "AI Agent",
+          "Tool Proposal",
+          "Schema",
+          "Permission",
+          "Policy",
+          "Human Approval",
+          "CRM API",
+          "Audit",
+        ].map((step, index) => (
+          <span
+            className={
+              index < 5
+                ? "done"
+                : index === 5 && approval.status === "PENDING"
+                  ? "waiting"
+                  : approval.status === "APPROVED"
+                    ? "done"
+                    : ""
+            }
+            key={step}
+          >
+            {step}
+            {index < 7 && <ArrowRight />}
+          </span>
+        ))}
+      </div>
       <div className="approval-meta">
         <span>Requested by {approval.requestedBy}</span>
         <span>{approval.confidence}% confidence</span>
@@ -206,7 +300,7 @@ export function ApprovalCard({
           </Button>
           <Button onClick={() => setConfirm("APPROVED")}>
             <Check />
-            Approve action
+            Approve & Execute
           </Button>
         </div>
       )}
@@ -228,7 +322,7 @@ export function ApprovalCard({
               variant={confirm === "REJECTED" ? "danger" : "primary"}
               onClick={complete}
             >
-              {confirm === "APPROVED" ? "Approve change" : "Reject request"}
+              {confirm === "APPROVED" ? "Approve & Execute" : "Reject request"}
             </Button>
           </>
         }
@@ -244,7 +338,9 @@ export function ApprovalCard({
         {confirm === "REJECTED" && (
           <textarea
             className="textarea"
-            placeholder="Optional reason for rejection"
+            placeholder="Reason for rejection"
+            value={rejectionReason}
+            onChange={(event) => setRejectionReason(event.target.value)}
           />
         )}
       </Modal>

@@ -8,14 +8,8 @@ import { ApprovalCard } from "../components/shared";
 import { initialApprovals } from "../data/mock-data";
 import { can } from "../lib/utils";
 import { LoginPage } from "../pages/auth-pages";
-import {
-  AccountDetailPage,
-  LeadsPage,
-} from "../pages/crm-pages";
-import {
-  AutomationsPage,
-  KnowledgePage,
-} from "../pages/intelligence-pages";
+import { AccountDetailPage, LeadsPage } from "../pages/crm-pages";
+import { AutomationsPage, KnowledgePage } from "../pages/intelligence-pages";
 
 function Providers({ children }: { children: React.ReactNode }) {
   const client = new QueryClient({
@@ -85,19 +79,24 @@ describe("CRM", () => {
     expect(screen.queryByText("John Smith")).not.toBeInTheDocument();
   });
 
-  it("renders the grounded AI account summary", () => {
+  it("renders the grounded AI account summary", async () => {
     render(
       <Providers>
         <MemoryRouter initialEntries={["/accounts/1"]}>
           <Routes>
-            <Route path="/accounts/:accountId" element={<AccountDetailPage />} />
+            <Route
+              path="/accounts/:accountId"
+              element={<AccountDetailPage />}
+            />
           </Routes>
         </MemoryRouter>
       </Providers>,
     );
-    expect(screen.getByText("AI Sales Assistant")).toBeInTheDocument();
-    expect(screen.getByText(/confirmed budget availability/i)).toBeInTheDocument();
-    expect(screen.getByText("91%")).toBeInTheDocument();
+    expect(await screen.findByText("AI Sales Assistant")).toBeInTheDocument();
+    expect(
+      screen.getByText(/confirmed an active business need/i),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText("91%").length).toBeGreaterThan(0);
   });
 });
 
@@ -105,9 +104,14 @@ describe("controlled actions", () => {
   it("requires confirmation before approval", async () => {
     const user = userEvent.setup();
     render(
-      <ApprovalCard approval={initialApprovals[0]!} onResolve={() => undefined} />,
+      <ApprovalCard
+        approval={initialApprovals[0]!}
+        onResolve={() => undefined}
+      />,
     );
-    await user.click(screen.getByRole("button", { name: /approve action/i }));
+    await user.click(
+      screen.getByRole("button", { name: /approve & execute/i }),
+    );
     expect(
       screen.getByRole("heading", { name: /approve proposed change/i }),
     ).toBeInTheDocument();
@@ -119,7 +123,7 @@ describe("controlled actions", () => {
     expect(can("MANAGER", "approval.approve")).toBe(true);
   });
 
-  it("renders automation status and execution telemetry", () => {
+  it("renders automation status and execution telemetry", async () => {
     render(
       <Providers>
         <MemoryRouter>
@@ -127,7 +131,9 @@ describe("controlled actions", () => {
         </MemoryRouter>
       </Providers>,
     );
-    const workflow = screen.getByText("New Lead Qualification").closest("section");
+    const workflow = (
+      await screen.findByText("New Lead Qualification")
+    ).closest("section");
     expect(workflow).not.toBeNull();
     expect(within(workflow!).getByText("98.7%")).toBeInTheDocument();
     expect(within(workflow!).getByText("Active")).toBeInTheDocument();
@@ -150,8 +156,13 @@ describe("controlled actions", () => {
       </Providers>,
     );
     await user.click(screen.getByRole("button", { name: /upload document/i }));
-    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
-    await user.upload(input, new File(["policy"], "New Policy.txt", { type: "text/plain" }));
+    const input = document.querySelector(
+      'input[type="file"]',
+    ) as HTMLInputElement;
+    await user.upload(
+      input,
+      new File(["policy"], "New Policy.txt", { type: "text/plain" }),
+    );
     expect(screen.getByText("New Policy.txt")).toBeInTheDocument();
     expect(screen.getAllByText("Processing").length).toBeGreaterThan(0);
   });

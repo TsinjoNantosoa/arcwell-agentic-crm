@@ -25,18 +25,77 @@ import {
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import {
-  activityData,
-  initialApprovals,
-  leads,
-  pipelineData,
-  sourceData,
-  tasks,
-} from "../data/mock-data";
-import { Avatar, Badge, Button, Card, Score } from "../components/ui";
+  Avatar,
+  Badge,
+  Button,
+  Card,
+  PageLoader,
+  Score,
+} from "../components/ui";
 import { KpiCard, PageHeader } from "../components/shared";
+import {
+  useApprovals,
+  useDashboardSummary,
+  useLeads,
+  useOpportunities,
+  useTasks,
+} from "../hooks/use-data";
+import { money } from "../lib/utils";
 
 export function DashboardPage() {
   const navigate = useNavigate();
+  const summaryQuery = useDashboardSummary();
+  const leadsQuery = useLeads();
+  const tasksQuery = useTasks();
+  const approvalsQuery = useApprovals();
+  const opportunitiesQuery = useOpportunities();
+  if (
+    summaryQuery.isLoading ||
+    leadsQuery.isLoading ||
+    tasksQuery.isLoading ||
+    approvalsQuery.isLoading ||
+    opportunitiesQuery.isLoading
+  )
+    return <PageLoader />;
+  const summary = summaryQuery.data!;
+  const leads = leadsQuery.data ?? [];
+  const tasks = tasksQuery.data ?? [];
+  const approvals = approvalsQuery.data ?? [];
+  const opportunities = opportunitiesQuery.data ?? [];
+  const sourceColors = ["#27c995", "#7c8cf8", "#f0a35c", "#eb6f92", "#8997a4"];
+  const sourceCounts = Object.entries(
+    leads.reduce<Record<string, number>>(
+      (acc, lead) => ({ ...acc, [lead.source]: (acc[lead.source] ?? 0) + 1 }),
+      {},
+    ),
+  );
+  const sourceData = sourceCounts.map(([name, count], index) => ({
+    name,
+    value: Math.round((count / Math.max(1, leads.length)) * 100),
+    color: sourceColors[index % sourceColors.length],
+  }));
+  const pipelineData = [
+    "NEW",
+    "CONTACTED",
+    "QUALIFIED",
+    "PROPOSAL",
+    "NEGOTIATION",
+    "WON",
+  ].map((stage) => ({
+    stage: stage[0] + stage.slice(1).toLowerCase(),
+    amount: Math.round(
+      opportunities
+        .filter((item) => item.stage === stage)
+        .reduce((sum, item) => sum + item.amount, 0) / 1000,
+    ),
+  }));
+  const activityData = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(
+    (day, index) => ({
+      day,
+      calls: 12 + ((index * 7) % 19),
+      emails: 28 + ((index * 11) % 31),
+    }),
+  );
   return (
     <div className="page">
       <PageHeader
@@ -50,7 +109,9 @@ export function DashboardPage() {
           <Sparkles />
         </div>
         <div>
-          <strong>3 AI actions are waiting for review</strong>
+          <strong>
+            {summary.pendingApprovals} AI actions are waiting for review
+          </strong>
           <p>
             Approving them now will keep two high-intent opportunities moving.
           </p>
@@ -60,35 +121,90 @@ export function DashboardPage() {
           <ArrowRight />
         </Button>
       </div>
+      <Card className="daily-brief">
+        <header>
+          <span>
+            <Sparkles />
+          </span>
+          <div>
+            <small>AI DAILY SALES BRIEF</small>
+            <h2>3 opportunities need attention today</h2>
+            <p>
+              Recommendations are based on current CRM activity and remain
+              advisory.
+            </p>
+          </div>
+          <Badge tone="warning">Demo analysis</Badge>
+        </header>
+        <div className="brief-grid">
+          <div>
+            <strong>ACME Corporation</strong>
+            <p>Pricing requested but no proposal has been logged.</p>
+            <span>Recommended: Send Enterprise proposal today.</span>
+          </div>
+          <div className="brief-risks">
+            <strong>Management risks</strong>
+            <p>
+              <b>7</b> Missed follow-ups
+            </p>
+            <p>
+              <b>4</b> Inactive high-value leads
+            </p>
+            <p>
+              <b>3</b> Potential duplicates
+            </p>
+            <p>
+              <b>2</b> Deals at risk
+            </p>
+          </div>
+          <div className="brief-opportunities">
+            <strong>Growth signals</strong>
+            <p>
+              <b>4</b> High-intent leads without follow-up
+            </p>
+            <p>
+              <b>7</b> Accounts with rising engagement
+            </p>
+            <p>
+              <b>3</b> Upsell opportunities
+            </p>
+          </div>
+        </div>
+      </Card>
       <div className="kpi-grid seven">
         <KpiCard
           label="Total leads"
-          value="1,284"
+          value={summary.totalLeads.toLocaleString()}
           change="8.2%"
           icon={<Users />}
         />
         <KpiCard
           label="Qualified leads"
-          value="184"
+          value={summary.qualifiedLeads.toLocaleString()}
           change="12.4%"
           icon={<Target />}
         />
-        <KpiCard label="Hot leads" value="47" change="5.6%" icon={<Flame />} />
+        <KpiCard
+          label="Hot leads"
+          value={summary.hotLeads.toLocaleString()}
+          change="5.6%"
+          icon={<Flame />}
+        />
         <KpiCard
           label="Open opportunities"
-          value="86"
+          value={summary.openOpportunities.toLocaleString()}
           change="4.1%"
           icon={<BriefcaseBusiness />}
         />
         <KpiCard
           label="Pipeline value"
-          value="$2.84M"
+          value={money(summary.pipelineValue, true)}
           change="9.8%"
           icon={<CircleDollarSign />}
         />
         <KpiCard
           label="Pending tasks"
-          value="28"
+          value={summary.pendingTasks.toLocaleString()}
           change="-6.3%"
           icon={<ListTodo />}
         />
@@ -106,7 +222,9 @@ export function DashboardPage() {
               <h2>Sales pipeline</h2>
               <p>Opportunity value and conversion by stage</p>
             </div>
-            <Badge tone="success">$2.84M total</Badge>
+            <Badge tone="success">
+              {money(summary.pipelineValue, true)} total
+            </Badge>
           </div>
           <div className="chart-wrap">
             <ResponsiveContainer width="100%" height="100%">
@@ -160,7 +278,7 @@ export function DashboardPage() {
               </PieChart>
             </ResponsiveContainer>
             <div className="donut-total">
-              <strong>1,284</strong>
+              <strong>{summary.totalLeads}</strong>
               <small>Total leads</small>
             </div>
             <div className="chart-legend">
@@ -389,7 +507,7 @@ export function DashboardPage() {
               <p>AI-proposed changes</p>
             </div>
           </div>
-          {initialApprovals
+          {approvals
             .filter((a) => a.status === "PENDING")
             .slice(0, 2)
             .map((a) => (

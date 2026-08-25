@@ -172,7 +172,10 @@ export function LoginPage() {
               password works.
             </p>
           </div>
-          <footer>Protected by enterprise-grade authentication</footer>
+          <footer>
+            Demo workspace · Production authentication is enforced by the future
+            backend security layer.
+          </footer>
         </div>
       </section>
     </main>

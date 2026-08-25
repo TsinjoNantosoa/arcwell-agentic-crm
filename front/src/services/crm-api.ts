@@ -1,58 +1,19 @@
-import {
-  accounts,
-  auditEvents,
-  automations,
-  automationRuns,
-  documents,
-  initialApprovals,
-  leads,
-  opportunities,
-  tasks,
-} from "../data/mock-data";
-import type {
-  Account,
-  Approval,
-  AuditEvent,
-  Automation,
-  AutomationRun,
-  KnowledgeDocument,
-  Lead,
-  Opportunity,
-  Task,
-} from "../types";
-import { apiClient, USE_MOCK_API } from "./api-client";
-
-const mockOr = async <T>(value: T, endpoint: string): Promise<T> => {
-  if (USE_MOCK_API) {
-    await apiClient.mock();
-    return structuredClone(value);
-  }
-  return apiClient.request<T>(endpoint);
-};
+import { dataProvider } from "./data-provider";
 
 export const crmApi = {
-  leads: (): Promise<Lead[]> => mockOr(leads, "/leads"),
-  lead: (id: string): Promise<Lead | undefined> =>
-    mockOr(
-      leads.find((lead) => lead.id === id),
-      `/leads/${id}`,
-    ),
-  accounts: (): Promise<Account[]> => mockOr(accounts, "/accounts"),
-  account: (id: string): Promise<Account | undefined> =>
-    mockOr(
-      accounts.find((account) => account.id === id),
-      `/accounts/${id}`,
-    ),
-  opportunities: (): Promise<Opportunity[]> =>
-    mockOr(opportunities, "/opportunities"),
-  tasks: (): Promise<Task[]> => mockOr(tasks, "/tasks"),
-  approvals: (): Promise<Approval[]> => mockOr(initialApprovals, "/approvals"),
-  documents: (): Promise<KnowledgeDocument[]> =>
-    mockOr(documents, "/knowledge/documents"),
-  automations: (): Promise<Automation[]> => mockOr(automations, "/automations"),
-  automationRuns: (): Promise<AutomationRun[]> =>
-    mockOr(automationRuns, "/automations/runs"),
-  audit: (): Promise<AuditEvent[]> => mockOr(auditEvents, "/audit"),
+  leads: () => dataProvider.getLeads(),
+  lead: (id: string) => dataProvider.getLead(id),
+  accounts: () => dataProvider.getAccounts(),
+  account: (id: string) => dataProvider.getAccount(id),
+  activities: (accountId?: string) => dataProvider.getActivities(accountId),
+  opportunities: (accountId?: string) =>
+    dataProvider.getOpportunities(accountId),
+  tasks: (accountId?: string) => dataProvider.getTasks(accountId),
+  approvals: () => dataProvider.getApprovals(),
+  documents: () => dataProvider.getKnowledgeDocuments(),
+  automations: () => dataProvider.getAutomations(),
+  automationRuns: () => dataProvider.getAutomationRuns(),
+  audit: () => dataProvider.getAuditEvents(),
 };
 
 export const queryKeys = {

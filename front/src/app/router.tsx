@@ -42,6 +42,36 @@ const AutomationsPage = lazyIntelligence("AutomationsPage");
 const KnowledgePage = lazyIntelligence("KnowledgePage");
 const MonitoringPage = lazyIntelligence("MonitoringPage");
 const SettingsPage = lazyIntelligence("SettingsPage");
+const IntegrationsPage = lazy(() =>
+  import("../features/integrations/pages/integrations-pages").then(
+    (module) => ({ default: module.IntegrationsPage }),
+  ),
+);
+const CRMIntegrationPage = lazy(() =>
+  import("../features/integrations/pages/integrations-pages").then(
+    (module) => ({ default: module.CRMIntegrationPage }),
+  ),
+);
+const CRMMappingPage = lazy(() =>
+  import("../features/integrations/pages/integrations-pages").then(
+    (module) => ({ default: module.CRMMappingPage }),
+  ),
+);
+const CallsPage = lazy(() =>
+  import("../features/calls/pages/calls-pages").then((module) => ({
+    default: module.CallsPage,
+  })),
+);
+const CallDetailPage = lazy(() =>
+  import("../features/calls/pages/calls-pages").then((module) => ({
+    default: module.CallDetailPage,
+  })),
+);
+const CoachingPage = lazy(() =>
+  import("../features/coaching/pages/coaching-page").then((module) => ({
+    default: module.CoachingPage,
+  })),
+);
 
 function ProtectedRoute() {
   const { user } = useApp();
@@ -77,7 +107,13 @@ export const router = createBrowserRouter([
             element: <OpportunitiesPage />,
           },
           { path: "tasks", element: <TasksPage /> },
+          { path: "integrations", element: <IntegrationsPage /> },
+          { path: "integrations/crm", element: <CRMIntegrationPage /> },
+          { path: "integrations/crm/mapping", element: <CRMMappingPage /> },
           { path: "ai-assistant", element: <AIAssistantPage /> },
+          { path: "calls", element: <CallsPage /> },
+          { path: "calls/:callId", element: <CallDetailPage /> },
+          { path: "coaching", element: <CoachingPage /> },
           {
             path: "approvals",
             element: <PermissionRoute permission="approval.read" />,

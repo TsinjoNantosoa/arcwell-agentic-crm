@@ -13,12 +13,8 @@ import type {
   Task,
   User,
 } from "../types";
-import {
-  auditEvents,
-  documents,
-  initialApprovals,
-  tasks,
-} from "../data/mock-data";
+import { dataProvider } from "../services/data-provider";
+import { authApi } from "../services/auth.api";
 
 interface AppContextValue {
   user: User | null;
@@ -26,7 +22,11 @@ interface AppContextValue {
   logout: () => void;
   setRole: (role: Role) => void;
   approvals: Approval[];
-  resolveApproval: (id: string, status: "APPROVED" | "REJECTED") => void;
+  resolveApproval: (
+    id: string,
+    status: "APPROVED" | "REJECTED",
+    reason?: string,
+  ) => void;
   appTasks: Task[];
   toggleTask: (id: string) => void;
   appDocuments: KnowledgeDocument[];
@@ -46,10 +46,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const stored = localStorage.getItem(storageKey);
     return stored ? (JSON.parse(stored) as User) : null;
   });
-  const [approvals, setApprovals] = useState(initialApprovals);
-  const [appTasks, setTasks] = useState(tasks);
-  const [appDocuments, setDocuments] = useState(documents);
-  const [appAudit, setAudit] = useState(auditEvents);
+  const [approvals, setApprovals] = useState<Approval[]>([]);
+  const [appTasks, setTasks] = useState<Task[]>([]);
+  const [appDocuments, setDocuments] = useState<KnowledgeDocument[]>([]);
+  const [appAudit, setAudit] = useState<AuditEvent[]>([]);
   const [theme, setTheme] = useState<"light" | "dark">(
     () =>
       (localStorage.getItem("arcwell_theme") as "light" | "dark") ?? "light",
@@ -59,14 +59,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem("arcwell_theme", theme);
   }, [theme]);
+  useEffect(() => {
+    void Promise.all([
+      dataProvider.getApprovals(),
+      dataProvider.getTasks(),
+      dataProvider.getKnowledgeDocuments(),
+      dataProvider.getAuditEvents(),
+    ]).then(([nextApprovals, nextTasks, nextDocuments, nextAudit]) => {
+      setApprovals(nextApprovals);
+      setTasks(nextTasks);
+      setDocuments(nextDocuments);
+      setAudit(nextAudit);
+    });
+  }, []);
   const login = async (email: string) => {
-    await new Promise((resolve) => setTimeout(resolve, 700));
-    const nextUser: User = {
-      id: "usr-1",
-      name: "Sarah Jones",
-      email,
-      role: "MANAGER",
-    };
+    const nextUser = await authApi.login(email);
     setUser(nextUser);
     localStorage.setItem(storageKey, JSON.stringify(nextUser));
     sessionStorage.setItem("arcwell_access_token", "mock_access_token");
@@ -83,11 +90,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       localStorage.setItem(storageKey, JSON.stringify(next));
       return next;
     });
-  const resolveApproval = (id: string, status: "APPROVED" | "REJECTED") => {
+  const resolveApproval = (
+    id: string,
+    status: "APPROVED" | "REJECTED",
+    reason?: string,
+  ) => {
     const approval = approvals.find((item) => item.id === id);
     setApprovals((items) =>
-      items.map((item) => (item.id === id ? { ...item, status } : item)),
+      items.map((item) =>
+        item.id === id ? { ...item, status, rejectionReason: reason } : item,
+      ),
     );
+    void dataProvider.resolveApproval(id, status, reason);
     if (approval)
       setAudit((items) => [
         {

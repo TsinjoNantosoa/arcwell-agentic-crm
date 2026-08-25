@@ -38,14 +38,15 @@ With `VITE_USE_MOCK_API=true`, the centralized service layer returns typed local
 
 ## Available routes
 
-| Area | Routes |
-| --- | --- |
-| Authentication | `/login`, `/403`, fallback `/404` |
-| Overview | `/dashboard` |
-| CRM | `/leads`, `/leads/:leadId`, `/accounts`, `/accounts/:accountId`, `/opportunities`, `/tasks` |
-| Intelligence | `/ai-assistant`, `/approvals`, `/knowledge` |
-| Automation | `/automations`, `/automations/:automationId`, `/automations/runs/:runId` |
-| Operations | `/audit`, `/monitoring`, `/settings` |
+| Area           | Routes                                                                                      |
+| -------------- | ------------------------------------------------------------------------------------------- |
+| Authentication | `/login`, `/403`, fallback `/404`                                                           |
+| Overview       | `/dashboard`                                                                                |
+| CRM            | `/leads`, `/leads/:leadId`, `/accounts`, `/accounts/:accountId`, `/opportunities`, `/tasks` |
+| Intelligence   | `/ai-assistant`, `/approvals`, `/knowledge`, `/calls`, `/calls/:callId`, `/coaching`        |
+| Automation     | `/automations`, `/automations/:automationId`, `/automations/runs/:runId`                    |
+| Integration    | `/integrations`, `/integrations/crm`, `/integrations/crm/mapping`                           |
+| Operations     | `/audit`, `/monitoring`, `/settings`                                                        |
 
 ## Demonstration paths
 
@@ -96,3 +97,9 @@ The backend should implement the typed resources currently exposed through `src/
 
 No OpenAI, Qdrant, database, email, webhook, or worker credential belongs in this frontend. AI execution, tool validation, RAG retrieval, rate limiting, structured-output validation, and all sensitive business rules remain backend responsibilities.
 
+## V2 architecture documentation
+
+- [Frontend architecture](docs/frontend-architecture.md)
+- [Backend integration readiness](docs/backend-integration-readiness.md)
+
+The top bar displays **Demo mode** whenever local providers are active. The Integration Center, Call Intelligence, coaching, governed approvals and automation traces are deterministic simulations; no external CRM, telephony or AI provider is contacted.

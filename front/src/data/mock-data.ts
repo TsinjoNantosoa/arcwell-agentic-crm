@@ -37,6 +37,31 @@ const people = [
   ["Ben", "Clark", "Keystone Media", "Growth Lead"],
   ["Ana", "Silva", "Solara", "Partnerships Lead"],
   ["Hugo", "Ravel", "Meridian Group", "Commercial Director"],
+  ["Grace", "Lee", "Redwood Analytics", "VP Revenue"],
+  ["Idris", "Bello", "Savanna Cloud", "COO"],
+  ["Clara", "Moreau", "Nova Robotics", "Head of Sales"],
+  ["Kenji", "Sato", "Aster Systems", "CIO"],
+  ["Fatima", "Zahra", "Cobalt Finance", "Transformation Director"],
+  ["Jonas", "Weber", "Helix Mobility", "VP Operations"],
+  ["Maeve", "O'Brien", "Boreal Health", "Commercial Lead"],
+  ["Ravi", "Mehta", "Zenith Supply", "CRO"],
+  ["Tara", "Brown", "Signal Works", "Growth Director"],
+  ["Louis", "Petit", "Alpine Data", "IT Director"],
+  ["Amina", "Sow", "Baobab Commerce", "CEO"],
+  ["Felix", "Keller", "Nexa Grid", "Sales Lead"],
+  ["Ivy", "Zhang", "Sora Networks", "VP Partnerships"],
+  ["Paul", "Evans", "Harbor Digital", "COO"],
+  ["Leila", "Mansour", "Crescent Labs", "Revenue Lead"],
+  ["Tom", "Harris", "Foundry AI", "Head of Operations"],
+  ["Aya", "Tanaka", "Kintsugi Tech", "Product Director"],
+  ["Moussa", "Traore", "Sahel Energy", "Commercial Lead"],
+  ["Elise", "Roy", "Mosaic Software", "VP Sales"],
+  ["Victor", "Gomez", "Terra Foods", "CIO"],
+  ["Nadia", "Petrov", "Quanta Security", "CISO"],
+  ["Peter", "Walker", "BluePeak", "Sales Director"],
+  ["Lara", "Costa", "Vela Travel", "COO"],
+  ["Karim", "Aziz", "Origin Payments", "Founder"],
+  ["Rose", "Mensah", "Accra Logistics", "Operations Director"],
 ] as const;
 
 const statuses = [
@@ -59,7 +84,8 @@ const sources = [
 const owners = ["Sarah Jones", "Alex Morgan", "Jamie Chen", "Mia Laurent"];
 const scores = [
   84, 76, 92, 48, 68, 87, 56, 34, 79, 63, 81, 72, 44, 89, 58, 66, 95, 39, 74,
-  61, 27, 85, 53, 70, 46,
+  61, 27, 85, 53, 70, 46, 88, 64, 77, 52, 91, 69, 83, 57, 73, 80, 46, 86, 62,
+  75, 93, 55, 71, 67, 82, 49, 90, 60, 78, 65,
 ];
 
 export const leads: Lead[] = people.map((person, index) => ({

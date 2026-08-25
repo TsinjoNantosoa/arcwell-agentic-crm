@@ -1,4 +1,4 @@
-import { createElement, useMemo, useState } from "react";
+import { createElement, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
   Activity,
@@ -13,26 +13,29 @@ import {
   FileSearch,
   HelpCircle,
   LayoutDashboard,
+  Link2,
   Menu,
   Moon,
   Plus,
+  PhoneCall,
   Search,
   Settings,
   ShieldCheck,
   Sparkles,
   Sun,
   Users,
+  GraduationCap,
   Workflow,
   X,
   Zap,
   type LucideIcon,
 } from "lucide-react";
 import { toast } from "sonner";
-import { accounts, leads } from "../data/mock-data";
 import { can, cn } from "../lib/utils";
 import { useApp } from "../app/app-context";
 import { Avatar, Button, Dropdown } from "./ui";
 import type { Permission } from "../types";
+import { useGlobalSearch } from "../hooks/use-data";
 
 type NavigationItem =
   | {
@@ -59,8 +62,11 @@ const navigation: NavigationItem[] = [
   { label: "Accounts", path: "/accounts", icon: Building2 },
   { label: "Opportunities", path: "/opportunities", icon: CircleGauge },
   { label: "Tasks", path: "/tasks", icon: CheckSquare, badge: "8" },
+  { label: "Integrations", path: "/integrations", icon: Link2 },
   { section: "Intelligence" },
   { label: "AI Assistant", path: "/ai-assistant", icon: Sparkles },
+  { label: "Call Intelligence", path: "/calls", icon: PhoneCall },
+  { label: "Sales Coaching", path: "/coaching", icon: GraduationCap },
   {
     label: "Approvals",
     path: "/approvals",
@@ -94,6 +100,9 @@ const pageNames: Record<string, string> = {
   audit: "Audit Logs",
   monitoring: "Monitoring",
   settings: "Settings",
+  integrations: "Integration Center",
+  calls: "Call Intelligence",
+  coaching: "Sales Coaching",
 };
 
 export function AppShell() {
@@ -105,30 +114,7 @@ export function AppShell() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const title = pageNames[location.pathname.split("/")[1] ?? ""] ?? "Arcwell";
-  const results = useMemo(
-    () =>
-      query.length < 2
-        ? []
-        : [
-            ...leads.map((l) => ({
-              name: `${l.firstName} ${l.lastName}`,
-              meta: l.company,
-              path: `/leads/${l.id}`,
-              kind: "Lead",
-            })),
-            ...accounts.map((a) => ({
-              name: a.name,
-              meta: a.industry,
-              path: `/accounts/${a.id}`,
-              kind: "Account",
-            })),
-          ]
-            .filter((i) =>
-              (i.name + i.meta).toLowerCase().includes(query.toLowerCase()),
-            )
-            .slice(0, 6),
-    [query],
-  );
+  const { data: results = [] } = useGlobalSearch(query);
   if (!user) return null;
   return (
     <div className={cn("app-shell", collapsed && "sidebar-collapsed")}>
@@ -212,6 +198,12 @@ export function AppShell() {
             <span className="top-title">{title}</span>
           </div>
           <div className="topbar-actions">
+            <span
+              className="demo-mode-badge"
+              title="Local simulated data provider"
+            >
+              Demo mode
+            </span>
             <button
               className="global-search"
               onClick={() => setSearchOpen(true)}
