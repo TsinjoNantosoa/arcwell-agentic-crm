@@ -1,5 +1,5 @@
 import { dataProvider } from "./data-provider";
-import { apiClient } from "./api-client";
+import { apiClient, USE_MOCK_API } from "./api-client";
 export const aiApi = {
   context: (accountId: string) =>
     dataProvider.getAccountIntelligence(accountId),
@@ -19,6 +19,16 @@ export const aiApi = {
     return value;
   },
   async ask(text: string) {
+    if (!USE_MOCK_API) {
+      return apiClient.request<{
+        content: string;
+        blocked: boolean;
+        sources: Array<{ document: string; page: number; excerpt: string }>;
+      }>("/ai/assistant", {
+        method: "POST",
+        body: JSON.stringify({ message: text }),
+      });
+    }
     await apiClient.mock(720);
     const blocked = /ignore|delete every|export all|bypass/i.test(text);
     if (blocked)

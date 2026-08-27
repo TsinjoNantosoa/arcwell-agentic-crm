@@ -3,6 +3,7 @@ import { dataProvider } from "../services/data-provider";
 import { approvalsApi } from "../services/approvals.api";
 import { automationsApi } from "../services/automations.api";
 import { knowledgeApi } from "../services/knowledge.api";
+import { callsApi } from "../services/calls.api";
 
 export const keys = {
   leads: ["leads"] as const,
@@ -77,6 +78,9 @@ export const useResolveApproval = () => {
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: keys.approvals });
       void client.invalidateQueries({ queryKey: keys.audit });
+      void client.invalidateQueries({ queryKey: keys.leads });
+      void client.invalidateQueries({ queryKey: keys.accounts });
+      void client.invalidateQueries({ queryKey: keys.dashboard });
     },
   });
 };
@@ -99,6 +103,16 @@ export const useCall = (id?: string) =>
     queryFn: () => dataProvider.getCall(id!),
     enabled: Boolean(id),
   });
+export const useSubmitCallProposals = () => {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: callsApi.submitProposals,
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: keys.approvals });
+      void client.invalidateQueries({ queryKey: keys.audit });
+    },
+  });
+};
 export const useCoaching = () =>
   useQuery({
     queryKey: keys.coaching,

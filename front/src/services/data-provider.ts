@@ -37,6 +37,7 @@ export interface DataProvider {
   getIntegration(id: string): Promise<CRMIntegration | null>;
   getCalls(): Promise<Call[]>;
   getCall(id: string): Promise<Call | null>;
+  submitCallProposals(id: string): Promise<Approval[]>;
   getCoaching(): Promise<CoachingProfile[]>;
   getKnowledgeDocuments(): Promise<KnowledgeDocument[]>;
   uploadDocument(file: File): Promise<KnowledgeDocument>;
@@ -166,6 +167,10 @@ const mockProvider: DataProvider = {
       mockSnapshot.calls.find((item) => item.id === id) ?? null,
     );
   },
+  async submitCallProposals() {
+    await wait(520);
+    return structuredClone(approvalState.filter((item) => item.status === "PENDING"));
+  },
   async getCoaching() {
     await wait();
     return structuredClone(mockSnapshot.coachingProfiles);
@@ -281,12 +286,18 @@ const realProvider: DataProvider = {
   getIntegration: (id) => apiClient.request(`/integrations/${id}`),
   getCalls: () => apiClient.request("/calls"),
   getCall: (id) => apiClient.request(`/calls/${id}`),
+  submitCallProposals: (id) =>
+    apiClient.request(`/calls/${id}/proposals`, { method: "POST" }),
   getCoaching: () => apiClient.request("/coaching"),
   getKnowledgeDocuments: () => apiClient.request("/knowledge/documents"),
-  uploadDocument: () =>
-    Promise.reject(
-      new Error("Multipart upload adapter will be implemented with FastAPI"),
-    ),
+  uploadDocument: (file) => {
+    const form = new FormData();
+    form.append("file", file);
+    return apiClient.request("/knowledge/documents", {
+      method: "POST",
+      body: form,
+    });
+  },
   getAutomations: () => apiClient.request("/automations"),
   getAutomation: (id) => apiClient.request(`/automations/${id}`),
   getAutomationRuns: () => apiClient.request("/automation-runs"),
