@@ -12,6 +12,14 @@ Apply migrations with `alembic upgrade head`. Before rollback, snapshot PostgreS
 
 Check Redis connectivity and worker logs. Celery tasks use bounded exponential retry. Automation node attempts and errors remain visible via `/api/v1/automation-runs/{id}`; authorized operators can retry the failed node.
 
+Outbox rows move through `PENDING -> RETRY -> PROCESSED` or `FAILED`. Retry timing is stored in `next_attempt_at`, the last provider error is retained, and workers use row locks with `skip_locked` to avoid duplicate concurrent delivery.
+
+## Knowledge ingestion
+
+An upload initially reports `Processing`. The ingestion worker parses the stored file, writes `knowledge_chunks`, embeds them when Qdrant is selected, and then reports `Indexed`. Inspect the document `error` field for parser or provider failures. Changing embedding providers creates a dimension-specific Qdrant collection; re-ingest documents after switching.
+
 ## Provider incidents
 
 Switch the affected provider to `mock` only in a non-production/demo environment. In production, keep controlled writes disabled until credentials and provider health recover. Do not bypass approval or tenant policy.
+
+SuiteCRM uses OAuth client credentials. Twilio and Plivo webhooks require their native signature headers and the exact public request URL. SendGrid writes return the provider message ID. External audio transcription accepts HTTPS URLs only, refuses redirects, and enforces the upload-size limit.

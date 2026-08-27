@@ -24,7 +24,7 @@ ALLOWED_TOOLS = {
     "schedule_meeting_proposal",
 }
 FORBIDDEN_TOOLS = {"execute_sql", "delete_customer", "export_database", "modify_permissions", "change_payment_details", "arbitrary_http_request", "shell_command"}
-SENSITIVE_TOOLS = {"update_lead_proposal", "update_opportunity_proposal", "send_email_proposal", "schedule_meeting_proposal"}
+SENSITIVE_TOOLS = {"create_task_proposal", "update_lead_proposal", "update_opportunity_proposal", "send_email_proposal", "schedule_meeting_proposal"}
 
 
 def evaluate_policy(*, role: str, tool: str, resource_organization_id: str, actor_organization_id: str, arguments_valid: bool = True) -> PolicyResult:

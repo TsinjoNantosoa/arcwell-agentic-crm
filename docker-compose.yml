@@ -41,9 +41,10 @@ services:
       REDIS_URL: redis://redis:6379/0
       QDRANT_URL: http://qdrant:6333
       VECTOR_STORE_PROVIDER: qdrant
+      EMBEDDING_PROVIDER: mock
       JWT_SECRET_KEY: docker-development-secret-change-in-production
       AI_PROVIDER: mock
-      CRM_PROVIDER: mock
+      CRM_PROVIDER: local
       RATE_LIMIT_ENABLED: "true"
     depends_on:
       postgres: {condition: service_healthy}

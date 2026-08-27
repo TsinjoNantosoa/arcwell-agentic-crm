@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     qdrant_url: str = "http://localhost:6333"
     vector_store_provider: str = "database"
+    embedding_provider: str = "mock"
     jwt_secret_key: str = "development-only-change-me-32-characters"
     jwt_algorithm: str = "HS256"
     access_token_minutes: int = 15
@@ -25,13 +26,22 @@ class Settings(BaseSettings):
     openai_api_key: str | None = None
     openai_model: str = "gpt-5-mini"
     openai_embedding_model: str = "text-embedding-3-small"
-    crm_provider: str = "mock"
+    crm_provider: str = "local"
     telephony_provider: str = "mock"
     email_provider: str = "mock"
     transcription_provider: str = "mock"
     suitecrm_base_url: str | None = None
     suitecrm_client_id: str | None = None
     suitecrm_client_secret: str | None = None
+    suitecrm_timeout_seconds: float = 10.0
+    sendgrid_api_key: str | None = None
+    sendgrid_from_email: str | None = None
+    plivo_auth_id: str | None = None
+    plivo_auth_token: str | None = None
+    twilio_account_sid: str | None = None
+    twilio_auth_token: str | None = None
+    provider_timeout_seconds: float = 15.0
+    max_automation_attempts: int = Field(default=4, ge=1, le=10)
     webhook_secret: str = "demo-webhook-secret"
     document_storage_path: str = "storage/documents"
     max_upload_bytes: int = Field(default=10 * 1024 * 1024, ge=1024)
@@ -49,6 +59,12 @@ class Settings(BaseSettings):
     def validate_providers(self) -> "Settings":
         if self.ai_provider == "openai" and not self.openai_api_key:
             raise ValueError("OPENAI_API_KEY is required when AI_PROVIDER=openai")
+        if self.embedding_provider == "openai" and not self.openai_api_key:
+            raise ValueError("OPENAI_API_KEY is required when EMBEDDING_PROVIDER=openai")
+        if self.crm_provider == "suitecrm" and not all((self.suitecrm_base_url, self.suitecrm_client_id, self.suitecrm_client_secret)):
+            raise ValueError("SuiteCRM URL and OAuth client credentials are required when CRM_PROVIDER=suitecrm")
+        if self.email_provider == "sendgrid" and not all((self.sendgrid_api_key, self.sendgrid_from_email)):
+            raise ValueError("SendGrid credentials are required when EMAIL_PROVIDER=sendgrid")
         if self.app_env == "production" and "development-only" in self.jwt_secret_key:
             raise ValueError("JWT_SECRET_KEY must be replaced in production")
         return self

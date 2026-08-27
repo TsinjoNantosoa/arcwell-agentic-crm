@@ -14,6 +14,7 @@ class AIProvider(Protocol):
     async def recommend(self, context: str) -> NextActionOutput: ...
     async def draft_email(self, account_name: str, contact_name: str, context: str) -> tuple[str, str]: ...
     async def analyze_call(self, transcript: str) -> CallAnalysisOutput: ...
+    async def answer_grounded(self, question: str, evidence: list[str]) -> str: ...
 
 
 class MockAIProvider:
@@ -31,6 +32,12 @@ class MockAIProvider:
 
     async def analyze_call(self, transcript: str) -> CallAnalysisOutput:
         return CallAnalysisOutput(summary="The customer confirmed enterprise interest; pricing, implementation timeline and security review remain the main objections.", sentiment="POSITIVE", intent="HIGH", objections=["Pricing", "Implementation timeline", "Security review"], follow_up_required=True, recommended_action="Send Enterprise proposal tomorrow", quality={"overall": 86, "scriptAdherence": 91, "discoveryQuality": 84, "objectionHandling": 79, "nextStepClarity": 92, "talkRatio": 44, "listenRatio": 56}, confidence=0.92, proposed_actions=[{"type": "Lead status", "currentValue": "CONTACTED", "proposedValue": "QUALIFIED"}, {"type": "Create task", "currentValue": "No task", "proposedValue": "Send pricing proposal tomorrow"}])
+
+    async def answer_grounded(self, question: str, evidence: list[str]) -> str:
+        del question
+        if not evidence:
+            return "I do not have sufficient authorized knowledge-base evidence to answer this question."
+        return "Based only on the authorized sources: " + " ".join(evidence)[:900]
 
 
 class OpenAIProvider:
@@ -60,6 +67,18 @@ class OpenAIProvider:
         if response.output_parsed is None:
             raise ValueError("Call analysis structured output was missing")
         return response.output_parsed
+
+    async def answer_grounded(self, question: str, evidence: list[str]) -> str:
+        numbered = "\n".join(f"[{index + 1}] {text}" for index, text in enumerate(evidence))
+        response = await self.client.responses.create(
+            model=self.model,
+            input=(
+                "Answer the question using exclusively the authorized evidence below. "
+                "If the evidence is insufficient, say so. Do not invent facts. "
+                f"Cite evidence numbers inline.\nQuestion: {question}\nEvidence:\n{numbered}"
+            ),
+        )
+        return response.output_text
 
 
 def get_ai_provider() -> AIProvider:

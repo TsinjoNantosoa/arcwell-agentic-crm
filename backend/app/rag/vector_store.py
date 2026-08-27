@@ -1,5 +1,3 @@
-import hashlib
-import math
 import uuid
 from dataclasses import dataclass
 from typing import Protocol
@@ -9,7 +7,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.models.entities import KnowledgeDocument
+from app.models.entities import KnowledgeChunk
+from app.rag.embeddings import EmbeddingProvider, get_embedding_provider
 
 
 @dataclass(frozen=True)
@@ -17,55 +16,63 @@ class RetrievedChunk:
     document: str
     page: int
     excerpt: str
+    score: float = 0.0
 
 
 class VectorStore(Protocol):
     async def search(self, *, organization_id: str, role: str, query: str, session: AsyncSession, limit: int = 5) -> list[RetrievedChunk]: ...
 
+    async def index_chunks(self, chunks: list[KnowledgeChunk]) -> None: ...
+
+
+def allowed_access_levels(role: str) -> list[str]:
+    return ["Sales", "Public"] if role == "SALES_REP" else ["Sales", "Public", "Manager", "Admin"]
+
 
 class DatabaseVectorStore:
-    """Deterministic local adapter; Qdrant adapter can replace it without changing callers."""
+    """PostgreSQL fallback with tenant/access filtering and lexical ranking."""
 
     async def search(self, *, organization_id: str, role: str, query: str, session: AsyncSession, limit: int = 5) -> list[RetrievedChunk]:
-        allowed = ["Sales", "Public"] if role == "SALES_REP" else ["Sales", "Public", "Manager", "Admin"]
-        result = await session.scalars(select(KnowledgeDocument).where(KnowledgeDocument.organization_id == organization_id, KnowledgeDocument.status == "Indexed", KnowledgeDocument.access_level.in_(allowed)).limit(limit))
-        return [RetrievedChunk(document=item.filename, page=1, excerpt=(item.content_text or "Indexed policy evidence")[:180]) for item in result]
+        candidates = (
+            await session.scalars(
+                select(KnowledgeChunk).where(
+                    KnowledgeChunk.organization_id == organization_id,
+                    KnowledgeChunk.access_level.in_(allowed_access_levels(role)),
+                )
+            )
+        ).all()
+        terms = {term.lower() for term in query.split() if len(term) > 2}
+        ranked = sorted(candidates, key=lambda item: sum(item.text.lower().count(term) for term in terms), reverse=True)
+        return [RetrievedChunk(item.filename, item.page, item.text[:700], float(sum(item.text.lower().count(term) for term in terms))) for item in ranked[:limit]]
+
+    async def index_chunks(self, chunks: list[KnowledgeChunk]) -> None:
+        del chunks
 
 
 class QdrantVectorStore:
-    """Tenant-filtered Qdrant adapter; embeddings are replaceable independently."""
-
-    def __init__(self, url: str, collection: str = "arcwell_knowledge") -> None:
+    def __init__(self, url: str, embedding_provider: EmbeddingProvider | None = None, collection: str = "arcwell_knowledge") -> None:
         self.client = AsyncQdrantClient(url=url)
-        self.collection = collection
-
-    @staticmethod
-    def _local_embedding(text: str, dimensions: int = 384) -> list[float]:
-        vector = [0.0] * dimensions
-        for token in text.lower().split():
-            digest = hashlib.sha256(token.encode()).digest()
-            vector[int.from_bytes(digest[:2], "big") % dimensions] += 1.0
-        norm = math.sqrt(sum(value * value for value in vector)) or 1.0
-        return [value / norm for value in vector]
+        self.embedding_provider = embedding_provider or get_embedding_provider()
+        self.collection = f"{collection}_{self.embedding_provider.name}_{self.embedding_provider.dimensions}"
 
     async def ensure_collection(self) -> None:
         if not await self.client.collection_exists(self.collection):
             await self.client.create_collection(
                 self.collection,
-                vectors_config=models.VectorParams(size=384, distance=models.Distance.COSINE),
+                vectors_config=models.VectorParams(size=self.embedding_provider.dimensions, distance=models.Distance.COSINE),
             )
 
     async def search(self, *, organization_id: str, role: str, query: str, session: AsyncSession, limit: int = 5) -> list[RetrievedChunk]:
         del session
-        allowed = ["Sales", "Public"] if role == "SALES_REP" else ["Sales", "Public", "Manager", "Admin"]
         await self.ensure_collection()
+        embedding = await self.embedding_provider.embed([query])
         result = await self.client.query_points(
             collection_name=self.collection,
-            query=self._local_embedding(query),
+            query=embedding.vectors[0],
             query_filter=models.Filter(
                 must=[
                     models.FieldCondition(key="organization_id", match=models.MatchValue(value=organization_id)),
-                    models.FieldCondition(key="access_level", match=models.MatchAny(any=allowed)),
+                    models.FieldCondition(key="access_level", match=models.MatchAny(any=allowed_access_levels(role))),
                 ]
             ),
             limit=limit,
@@ -73,30 +80,35 @@ class QdrantVectorStore:
         )
         return [
             RetrievedChunk(
-                document=str(point.payload.get("document", "Knowledge document")),
+                document=str(point.payload.get("filename", "Knowledge document")),
                 page=int(point.payload.get("page", 1)),
-                excerpt=str(point.payload.get("excerpt", "")),
+                excerpt=str(point.payload.get("text", "")),
+                score=float(point.score),
             )
             for point in result.points
             if point.payload is not None
         ]
 
-    async def index_document(self, document: KnowledgeDocument) -> None:
+    async def index_chunks(self, chunks: list[KnowledgeChunk]) -> None:
+        if not chunks:
+            return
         await self.ensure_collection()
-        words = document.content_text.split()
-        chunks = [" ".join(words[index : index + 120]) for index in range(0, len(words), 120)] or [document.filename]
+        embedding = await self.embedding_provider.embed([chunk.text for chunk in chunks])
         await self.client.upsert(
             collection_name=self.collection,
             points=[
                 models.PointStruct(
-                    id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{document.id}:{index}")),
-                    vector=self._local_embedding(chunk),
+                    id=str(uuid.uuid5(uuid.NAMESPACE_URL, chunk.id)),
+                    vector=embedding.vectors[index],
                     payload={
-                        "organization_id": document.organization_id,
-                        "access_level": document.access_level,
-                        "document": document.filename,
-                        "page": index + 1,
-                        "excerpt": chunk[:500],
+                        "organization_id": chunk.organization_id,
+                        "document_id": chunk.document_id,
+                        "access_level": chunk.access_level,
+                        "filename": chunk.filename,
+                        "page": chunk.page,
+                        "chunk_index": chunk.chunk_index,
+                        "text": chunk.text,
+                        "checksum": chunk.checksum,
                     },
                 )
                 for index, chunk in enumerate(chunks)

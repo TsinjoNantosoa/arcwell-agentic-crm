@@ -9,8 +9,9 @@ from app.api.dependencies import CurrentUser
 from app.core.exceptions import AppError, NotFoundError
 from app.db.base import new_id
 from app.db.session import get_session
-from app.models.entities import ApprovalRequest, AuditEvent, Lead, OutboxEvent, Task
+from app.models.entities import ApprovalRequest, AuditEvent, OutboxEvent, ToolProposal
 from app.schemas.common import RejectInput
+from app.services.crm_application import CRMApplicationService
 from app.services.policy import PolicyDecision, evaluate_policy
 from app.services.rbac import require_permission
 
@@ -55,37 +56,27 @@ async def approve(approval_id: str, request: Request, session: Session, user: An
         raise AppError("POLICY_DENIED", result.reason, 403)
     before: dict[str, object] = {"value": item.current_value}
     after: dict[str, object] = {"value": item.proposed_value}
+    crm = CRMApplicationService(session, user.organization_id, item.request_id, item.correlation_id)
+    execution: dict[str, object]
     if item.tool_name == "update_lead_proposal":
-        lead = await session.scalar(select(Lead).where(Lead.id == item.resource_id, Lead.organization_id == user.organization_id).with_for_update())
-        if lead is None:
-            raise NotFoundError("LEAD_NOT_FOUND", "Lead not found")
-        if lead.status != item.current_value:
-            raise AppError("RESOURCE_CHANGED", "Lead status changed after proposal creation", 409)
-        lead.status = item.proposed_value
+        execution = await crm.update_lead_status(item.resource_id, item.current_value, item.proposed_value)
+    elif item.tool_name == "update_opportunity_proposal":
+        execution = await crm.update_opportunity_stage(item.resource_id, item.current_value, item.proposed_value)
     elif item.tool_name == "create_task_proposal":
-        lead = await session.scalar(select(Lead).where(Lead.id == item.resource_id, Lead.organization_id == user.organization_id))
-        if lead is None:
-            raise NotFoundError("LEAD_NOT_FOUND", "Lead not found")
-        session.add(
-            Task(
-                id=new_id(),
-                organization_id=user.organization_id,
-                account_id=lead.account_id,
-                lead_id=lead.id,
-                title=item.proposed_value,
-                description="Approved AI proposal",
-                priority="HIGH",
-                owner_id=lead.owner_id,
-                due_date=date.today() + timedelta(days=1),
-                status="OPEN",
-                category="AI follow-up",
-            )
-        )
+        execution = await crm.create_task_for_lead(lead_id=item.resource_id, title=item.proposed_value, due_date=date.today() + timedelta(days=1))
+    else:
+        raise AppError("UNSUPPORTED_APPROVAL_TOOL", "This approved tool cannot be executed", 422)
     item.status = "APPROVED"
     item.approved_by = user.id
     item.resolved_at = datetime.now(UTC)
     item.execution_status = "EXECUTED"
-    audit = AuditEvent(id=new_id(), organization_id=user.organization_id, actor_user_id=user.id, actor_name=user.name, event="AI_ACTION_APPROVED", resource_type=item.resource_type, resource_id=item.resource_id, resource_label=item.resource_label, action=item.action_type, before=before, after=after, request_id=item.request_id, correlation_id=item.correlation_id, status="Success", metadata_json={"approvalId": item.id, "policy": result.reason})
+    if execution.get("status") == "SIMULATED":
+        item.execution_status = "SIMULATED"
+    if item.tool_proposal_id:
+        proposal = await session.scalar(select(ToolProposal).where(ToolProposal.id == item.tool_proposal_id, ToolProposal.organization_id == user.organization_id).with_for_update())
+        if proposal is not None:
+            proposal.status = item.execution_status
+    audit = AuditEvent(id=new_id(), organization_id=user.organization_id, actor_user_id=user.id, actor_name=user.name, event="AI_ACTION_APPROVED", resource_type=item.resource_type, resource_id=item.resource_id, resource_label=item.resource_label, action=item.action_type, before=before, after=after, request_id=item.request_id, correlation_id=item.correlation_id, status="Success", metadata_json={"approvalId": item.id, "policy": result.reason, "execution": execution})
     outbox = OutboxEvent(id=new_id(), organization_id=user.organization_id, event_type="approval.executed", aggregate_type=item.resource_type, aggregate_id=item.resource_id, payload={"approvalId": item.id, "requestId": item.request_id, "correlationId": item.correlation_id}, status="PENDING")
     session.add_all([audit, outbox])
     await session.commit()

@@ -1,8 +1,11 @@
 import hashlib
 import hmac
+import json
 import logging
 from pathlib import Path
-from typing import Annotated
+from time import perf_counter
+from typing import Annotated, cast
+from urllib.parse import parse_qsl
 
 from fastapi import APIRouter, Depends, File, Header, Query, Request, UploadFile
 from sqlalchemy import func, or_, select
@@ -16,6 +19,7 @@ from app.core.exceptions import AppError, NotFoundError
 from app.core.rate_limit import enforce_rate_limit
 from app.db.base import new_id
 from app.db.session import get_session
+from app.integrations.telephony.providers import get_telephony_provider
 from app.models.entities import (
     Account,
     AIRequest,
@@ -24,15 +28,18 @@ from app.models.entities import (
     Automation,
     AutomationRun,
     Call,
+    CallAnalysis,
     KnowledgeDocument,
     Lead,
     Opportunity,
+    OutboxEvent,
     Task,
+    ToolProposal,
     User,
     WebhookEvent,
 )
-from app.services.policy import evaluate_policy
 from app.services.rbac import require_permission
+from app.services.tool_proposals import register_tool_proposal
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -49,6 +56,10 @@ def automation_json(item: Automation) -> dict[str, object]:
 
 def run_json(item: AutomationRun) -> dict[str, object]:
     return {"id": item.id, "automationId": item.automation_id, "started": item.started_at.isoformat(), "duration": f"{item.duration_ms / 1000:.2f}s" if item.duration_ms else "—", "status": item.status, "trigger": item.trigger, "requestId": item.request_id, "correlationId": item.correlation_id, "externalEventId": item.external_event_id, "idempotencyKey": item.idempotency_key, "signatureStatus": item.signature_status, "nodes": [{"id": node.id, "name": node.name, "type": node.type, "status": node.status, "durationMs": node.duration_ms, "input": node.input, "output": node.output, "model": node.model, "inputTokens": node.input_tokens, "outputTokens": node.output_tokens, "estimatedCost": node.estimated_cost, "confidence": node.confidence, "attempt": node.attempt, "maxAttempts": node.max_attempts, "error": node.error} for node in item.nodes]}
+
+
+def average_quality(calls: list[Call], key: str) -> int:
+    return round(sum(int(call.quality.get(key, 0)) for call in calls) / len(calls))
 
 
 @router.get("/calls", tags=["Calls"])
@@ -73,7 +84,10 @@ async def call_detail(call_id: str, session: Session, user: Annotated[CurrentUse
 async def analyze_call(call_id: str, request: Request, session: Session, user: Annotated[CurrentUser, Depends(require_permission("ai.summary"))]) -> dict[str, object]:
     item = await tenant_call(session, user, call_id)
     transcript = "\n".join(f"{segment.speaker}: {segment.text}" for segment in item.transcript)
-    output = await get_ai_provider().analyze_call(transcript)
+    provider = get_ai_provider()
+    started = perf_counter()
+    output = await provider.analyze_call(transcript)
+    latency_ms = int((perf_counter() - started) * 1000)
     item.summary = output.summary
     item.sentiment = output.sentiment
     item.intent = output.intent
@@ -85,6 +99,8 @@ async def analyze_call(call_id: str, request: Request, session: Session, user: A
     item.status = "ANALYZED"
     item.request_id = request.state.request_id
     item.correlation_id = request.state.correlation_id
+    session.add(CallAnalysis(id=new_id(), organization_id=user.organization_id, call_id=item.id, provider=provider.name, model=provider.model, prompt_version="call-analysis-v2", summary=output.summary, sentiment=output.sentiment, intent=output.intent, objections=output.objections, follow_up_required=output.follow_up_required, quality=output.quality, recommended_action=output.recommended_action, proposed_actions=output.proposed_actions, confidence=output.confidence, request_id=request.state.request_id, correlation_id=request.state.correlation_id))
+    session.add(AIRequest(id=new_id(), organization_id=user.organization_id, user_id=user.id, request_id=request.state.request_id, correlation_id=request.state.correlation_id, feature="call_analyze", provider=provider.name, model=provider.model, status="SUCCESS", input_tokens=max(1, len(transcript) // 4), output_tokens=max(1, len(output.summary) // 4), latency_ms=latency_ms, estimated_cost=0.0, structured_output_valid=True))
     await session.commit()
     return call_json(item)
 
@@ -95,13 +111,13 @@ async def submit_call_proposals(call_id: str, request: Request, session: Session
     lead = await session.scalar(select(Lead).where(Lead.account_id == item.account_id, Lead.organization_id == user.organization_id).order_by(Lead.created_at))
     if lead is None:
         raise NotFoundError("LEAD_NOT_FOUND", "No lead is linked to this call")
-    created: list[ApprovalRequest] = []
+    created = []
     for index, action in enumerate(item.proposed_actions):
         tool = "update_lead_proposal" if action["type"] == "Lead status" else "create_task_proposal"
-        policy = evaluate_policy(role=user.role, tool=tool, resource_organization_id=user.organization_id, actor_organization_id=user.organization_id)
-        approval = ApprovalRequest(id=new_id(), organization_id=user.organization_id, resource_type="Lead", resource_id=lead.id, resource_label=f"{lead.first_name} {lead.last_name} · {item.account.name}", action_type=action["type"], requested_by="Call Intelligence Agent", current_value=action["currentValue"], proposed_value=action["proposedValue"], reason="Structured action proposed from analyzed call evidence", confidence=item.confidence, tool_name=tool, tool_arguments={"lead_id": lead.id, "field": "status" if tool == "update_lead_proposal" else "task", "proposed_value": action["proposedValue"]}, risk_level="MEDIUM", policy_checks=policy.checks, evidence=[item.summary, *item.objections], status="PENDING", request_id=f"{request.state.request_id}_{index + 1}", correlation_id=request.state.correlation_id, execution_status="NOT_STARTED")
-        session.add(approval)
-        created.append(approval)
+        arguments = {"lead_id": lead.id, "field": "status" if tool == "update_lead_proposal" else "task", "proposed_value": action["proposedValue"]}
+        result = await register_tool_proposal(session, organization_id=user.organization_id, user_id=user.id, user_name=user.name, role=user.role, request_id=f"{request.state.request_id}_{index + 1}", correlation_id=request.state.correlation_id, account_id=item.account_id, resource_type="Lead", resource_id=lead.id, resource_label=f"{lead.first_name} {lead.last_name} · {item.account.name}", agent="Call Intelligence Agent", tool_name=tool, arguments=arguments, current_value=action["currentValue"], proposed_value=action["proposedValue"], reason="Structured action proposed from analyzed call evidence", evidence=[item.summary, *item.objections], confidence=item.confidence)
+        if result.approval is not None:
+            created.append(result.approval)
     await session.commit()
     from app.api.v1.approvals import approval_json
     return [approval_json(value) for value in created]
@@ -116,7 +132,12 @@ async def coaching(session: Session, user: Annotated[CurrentUser, Depends(requir
         if not agent_calls:
             continue
         avg = round(sum(int(call.quality.get("overall", 0)) for call in agent_calls) / len(agent_calls))
-        output.append({"userId": agent.id, "name": agent.name, "role": "Sales Manager" if agent.role == "MANAGER" else "Sales Representative", "callsAnalyzed": len(agent_calls), "conversionRate": 31 if agent.role == "MANAGER" else 28, "score": avg, "metrics": [{"label": "Discovery", "value": round(sum(int(c.quality.get("discoveryQuality", 0)) for c in agent_calls) / len(agent_calls))}, {"label": "Product knowledge", "value": 88}, {"label": "Objection handling", "value": round(sum(int(c.quality.get("objectionHandling", 0)) for c in agent_calls) / len(agent_calls))}, {"label": "Next-step clarity", "value": round(sum(int(c.quality.get("nextStepClarity", 0)) for c in agent_calls) / len(agent_calls))}, {"label": "Talk/listen balance", "value": 83}], "recommendation": "Reinforce business value before discussing discounts and confirm the decision process.", "strengths": ["Clear next steps", "Strong discovery questions"], "focusAreas": ["Pricing objection reframing", "Stakeholder mapping"]})
+        converted = sum(1 for call in agent_calls if call.disposition.upper() in {"WON", "CONVERTED", "MEETING_BOOKED"})
+        conversion_rate = round(converted * 100 / len(agent_calls))
+        metrics: list[dict[str, str | int]] = [{"label": "Discovery", "value": average_quality(agent_calls, "discoveryQuality")}, {"label": "Product knowledge", "value": average_quality(agent_calls, "scriptAdherence")}, {"label": "Objection handling", "value": average_quality(agent_calls, "objectionHandling")}, {"label": "Next-step clarity", "value": average_quality(agent_calls, "nextStepClarity")}, {"label": "Talk/listen balance", "value": 100 - abs(average_quality(agent_calls, "talkRatio") - average_quality(agent_calls, "listenRatio"))}]
+        weak = sorted(metrics, key=lambda value: cast(int, value["value"]))[:2]
+        strong = sorted(metrics, key=lambda value: cast(int, value["value"]), reverse=True)[:2]
+        output.append({"userId": agent.id, "name": agent.name, "role": "Sales Manager" if agent.role == "MANAGER" else "Sales Representative", "callsAnalyzed": len(agent_calls), "conversionRate": conversion_rate, "score": avg, "metrics": metrics, "recommendation": f"Coach the lowest measured area: {weak[0]['label']}.", "strengths": [str(value["label"]) for value in strong], "focusAreas": [str(value["label"]) for value in weak]})
     return output
 
 
@@ -151,7 +172,11 @@ async def upload_document(request: Request, session: Session, user: Annotated[Cu
     item = KnowledgeDocument(id=document_id, organization_id=user.organization_id, filename=safe_name, mime_type=file.content_type or "application/octet-stream", size_bytes=len(content), status="Processing", chunk_count=0, uploaded_by=user.id, uploader_name=user.name, access_level=access_level, storage_path=str(path), checksum=checksum, content_text=text)
     session.add(item)
     await session.commit()
-    if settings.app_env != "test":
+    if settings.app_env == "test":
+        from app.rag.pipeline import ingest_knowledge_document
+        await ingest_knowledge_document(session, item)
+        await session.commit()
+    else:
         try:
             from app.workers.tasks import ingest_document
             ingest_document.delay(document_id)
@@ -286,7 +311,12 @@ async def monitoring(session: Session, user: Annotated[CurrentUser, Depends(requ
     org = user.organization_id
     ai = list((await session.scalars(select(AIRequest).where(AIRequest.organization_id == org))).all())
     failed_runs = int(await session.scalar(select(func.count()).select_from(AutomationRun).where(AutomationRun.organization_id == org, AutomationRun.status == "FAILED")) or 0)
-    return {"apiRequests": 0, "apiErrorRate": 0, "averageApiLatencyMs": 0, "aiRequests": len(ai), "aiLatencyMs": round(sum(item.latency_ms for item in ai) / len(ai), 1) if ai else 0, "inputTokens": sum(item.input_tokens for item in ai), "outputTokens": sum(item.output_tokens for item in ai), "estimatedCost": round(sum(item.estimated_cost for item in ai), 4), "toolCalls": int(await session.scalar(select(func.count()).select_from(ApprovalRequest).where(ApprovalRequest.organization_id == org)) or 0), "toolFailures": 0, "ragLatencyMs": 18, "queueDepth": 0, "failedJobs": failed_runs, "services": [{"name": "PostgreSQL", "status": "Healthy"}, {"name": "Redis", "status": "Simulated/optional"}, {"name": "Qdrant", "status": "Simulated/optional"}, {"name": "AI Provider", "status": get_settings().ai_provider.upper()}]}
+    tool_calls = int(await session.scalar(select(func.count()).select_from(ToolProposal).where(ToolProposal.organization_id == org)) or 0)
+    tool_failures = int(await session.scalar(select(func.count()).select_from(ToolProposal).where(ToolProposal.organization_id == org, ToolProposal.status == "DENIED")) or 0)
+    queue_depth = int(await session.scalar(select(func.count()).select_from(OutboxEvent).where(OutboxEvent.organization_id == org, OutboxEvent.status.in_(["PENDING", "RETRY"]))) or 0)
+    rag_requests = [value for value in ai if value.feature == "rag_assistant"]
+    settings = get_settings()
+    return {"apiRequests": len(ai) + tool_calls, "apiErrorRate": round((sum(1 for value in ai if value.status != "SUCCESS") + tool_failures) * 100 / max(1, len(ai) + tool_calls), 2), "averageApiLatencyMs": round(sum(item.latency_ms for item in ai) / len(ai), 1) if ai else 0, "aiRequests": len(ai), "aiLatencyMs": round(sum(item.latency_ms for item in ai) / len(ai), 1) if ai else 0, "inputTokens": sum(item.input_tokens for item in ai), "outputTokens": sum(item.output_tokens for item in ai), "estimatedCost": round(sum(item.estimated_cost for item in ai), 4), "toolCalls": tool_calls, "toolFailures": tool_failures, "ragLatencyMs": round(sum(value.latency_ms for value in rag_requests) / len(rag_requests), 1) if rag_requests else 0, "queueDepth": queue_depth, "failedJobs": failed_runs, "services": [{"name": "PostgreSQL", "status": "Healthy"}, {"name": "Redis", "status": "Configured"}, {"name": "Qdrant", "status": settings.vector_store_provider.upper()}, {"name": "AI Provider", "status": settings.ai_provider.upper()}]}
 
 
 @router.post("/webhooks/{provider}", tags=["Integrations"], status_code=202)
@@ -295,10 +325,22 @@ async def webhook(provider: str, request: Request, session: Session, x_arcwell_s
     if provider not in {"suitecrm", "plivo", "twilio", "n8n"}:
         raise NotFoundError("WEBHOOK_PROVIDER_NOT_FOUND", "Webhook provider not found")
     payload = await request.body()
-    expected = hmac.new(get_settings().webhook_secret.encode(), payload, hashlib.sha256).hexdigest()
-    if not x_arcwell_signature or not hmac.compare_digest(expected, x_arcwell_signature):
-        raise AppError("INVALID_WEBHOOK_SIGNATURE", "Webhook signature is invalid", 401)
-    data = await request.json()
+    if "application/x-www-form-urlencoded" in request.headers.get("content-type", ""):
+        data: dict[str, object] = dict(parse_qsl(payload.decode("utf-8")))
+    else:
+        loaded = json.loads(payload or b"{}")
+        data = loaded if isinstance(loaded, dict) else {}
+    if provider in {"plivo", "twilio"}:
+        telephony = get_telephony_provider(provider)
+        signature = request.headers.get("x-plivo-signature-v3") if provider == "plivo" else request.headers.get("x-twilio-signature")
+        nonce = request.headers.get("x-plivo-signature-v3-nonce")
+        if not signature or not telephony.verify_signature(str(request.url), data, signature, nonce):
+            raise AppError("INVALID_WEBHOOK_SIGNATURE", "Webhook signature is invalid", 401)
+        data = telephony.normalize_event(data)
+    else:
+        expected = hmac.new(get_settings().webhook_secret.encode(), payload, hashlib.sha256).hexdigest()
+        if not x_arcwell_signature or not hmac.compare_digest(expected, x_arcwell_signature):
+            raise AppError("INVALID_WEBHOOK_SIGNATURE", "Webhook signature is invalid", 401)
     external_id = str(data.get("id", ""))
     event_type = str(data.get("event", "unknown"))
     if not external_id or not x_organization_id:

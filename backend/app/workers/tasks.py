@@ -1,13 +1,14 @@
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from celery.utils.log import get_task_logger
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from app.db.session import SessionFactory
 from app.models.entities import AutomationNodeRun, AutomationRun, KnowledgeDocument, OutboxEvent, WebhookEvent
 from app.observability import BACKGROUND_JOBS
-from app.rag.vector_store import QdrantVectorStore, vector_store
+from app.rag.pipeline import ingest_knowledge_document
+from app.services.automation_engine import execute_automation_node, process_automation_event
 from app.workers.celery_app import celery_app
 
 logger = get_task_logger(__name__)
@@ -24,11 +25,7 @@ def ingest_document(self, document_id: str) -> None:  # type: ignore[no-untyped-
             item = await session.get(KnowledgeDocument, document_id)
             if item is None:
                 return
-            item.status = "Indexed"
-            item.chunk_count = max(1, len(item.content_text.split()) // 120 + 1)
-            if isinstance(vector_store, QdrantVectorStore):
-                await vector_store.index_document(item)
-            item.indexed_at = datetime.now(UTC)
+            await ingest_knowledge_document(session, item)
             await session.commit()
     run_async(execute())
     BACKGROUND_JOBS.labels("ingest_document", "success").inc()
@@ -41,8 +38,9 @@ def process_webhook(self, event_id: str) -> None:  # type: ignore[no-untyped-def
             item = await session.get(WebhookEvent, event_id)
             if item is None or item.status == "PROCESSED":
                 return
-            item.status = "PROCESSED"
             item.attempt_count += 1
+            await process_automation_event(session, organization_id=item.organization_id, event_type=item.event_type, external_event_id=item.external_event_id, payload=item.payload, request_id=f"webhook:{item.id}", correlation_id=item.correlation_id)
+            item.status = "PROCESSED"
             item.processed_at = datetime.now(UTC)
             await session.commit()
     run_async(execute())
@@ -57,10 +55,13 @@ def retry_failed_node(self, run_id: str, node_id: str) -> None:  # type: ignore[
             node = await session.get(AutomationNodeRun, node_id)
             if run is None or node is None:
                 return
-            node.status = "SUCCESS"
-            node.error = None
-            node.output = {"retry": "succeeded", "attempt": node.attempt}
-            run.status = "SUCCESS"
+            try:
+                await execute_automation_node(node, node.input)
+            except Exception:
+                run.status = "FAILED"
+                await session.commit()
+                raise
+            run.status = "SUCCESS" if all(value.status == "SUCCESS" for value in run.nodes) else "FAILED"
             run.finished_at = datetime.now(UTC)
             await session.commit()
     run_async(execute())
@@ -71,9 +72,22 @@ def retry_failed_node(self, run_id: str, node_id: str) -> None:  # type: ignore[
 def process_outbox() -> None:
     async def execute() -> None:
         async with SessionFactory() as session:
-            events = (await session.scalars(select(OutboxEvent).where(OutboxEvent.status == "PENDING").limit(100))).all()
+            now = datetime.now(UTC)
+            events = (await session.scalars(select(OutboxEvent).where(OutboxEvent.status.in_(["PENDING", "RETRY"]), or_(OutboxEvent.next_attempt_at.is_(None), OutboxEvent.next_attempt_at <= now)).with_for_update(skip_locked=True).limit(100))).all()
             for event in events:
-                event.status = "PROCESSED"
-                event.processed_at = datetime.now(UTC)
+                event.attempts += 1
+                try:
+                    await process_automation_event(session, organization_id=event.organization_id, event_type=event.event_type, external_event_id=event.id, payload=event.payload, request_id=str(event.payload.get("requestId", f"outbox:{event.id}")), correlation_id=str(event.payload.get("correlationId", event.id)))
+                    event.status = "PROCESSED"
+                    event.processed_at = now
+                    event.last_error = None
+                    event.next_attempt_at = None
+                except Exception as exc:
+                    event.last_error = f"{type(exc).__name__}: {exc}"[:1000]
+                    if event.attempts >= 4:
+                        event.status = "FAILED"
+                    else:
+                        event.status = "RETRY"
+                        event.next_attempt_at = now + timedelta(seconds=2 ** event.attempts)
             await session.commit()
     run_async(execute())

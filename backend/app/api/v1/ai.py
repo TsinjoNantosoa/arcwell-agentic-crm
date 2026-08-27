@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai.graphs.account import account_graph
+from app.ai.graphs.account import account_graph, execute_account_intelligence_graph
 from app.ai.providers import AIProvider, get_ai_provider
 from app.api.dependencies import CurrentUser
 from app.core.exceptions import NotFoundError
@@ -41,21 +41,17 @@ async def load_account_context(session: AsyncSession, user: CurrentUser, account
 
 
 async def generate_intelligence(session: AsyncSession, user: CurrentUser, account_id: str, request: Request, provider: AIProvider) -> AccountIntelligence:
-    account, contact, context = await load_account_context(session, user, account_id)
     started = perf_counter()
     try:
-        summary = await provider.summarize(context)
-        recommendation = await provider.recommend(context)
-        subject, body = await provider.draft_email(account.name, contact.first_name, context)
-        status = "SUCCESS"
+        state = await execute_account_intelligence_graph(session=session, user=user, account_id=account_id, request_id=request.state.request_id, correlation_id=request.state.correlation_id, provider=provider)
     except Exception:
         AI_REQUESTS.labels("account_analyze", provider.name, "failed").inc()
         raise
     latency = int((perf_counter() - started) * 1000)
-    item = AccountIntelligence(id=new_id(), organization_id=user.organization_id, account_id=account.id, primary_contact_id=contact.id, summary=summary, main_interest="Enterprise automation and governed AI workflows", objections=["Pricing", "Implementation timeline", "Security review"], recommendation=recommendation.action, recommendation_reason=recommendation.reason, confidence=recommendation.confidence, email_subject=subject, email_body=body, evidence=recommendation.evidence, request_id=request.state.request_id, correlation_id=request.state.correlation_id)
-    session.add(item)
-    session.add(AIRequest(id=new_id(), organization_id=user.organization_id, user_id=user.id, request_id=request.state.request_id, correlation_id=request.state.correlation_id, feature="account_analyze", provider=provider.name, model=provider.model, status=status, input_tokens=1102, output_tokens=182, latency_ms=latency, estimated_cost=0 if provider.name == "mock" else 0.0042, structured_output_valid=True))
-    await session.commit()
+    item = state.get("persisted_item")
+    if not isinstance(item, AccountIntelligence):
+        code = state.get("errors", ["ACCOUNT_ANALYSIS_FAILED"])[0]
+        raise NotFoundError(code, "Account intelligence graph could not load its tenant-scoped context")
     AI_REQUESTS.labels("account_analyze", provider.name, "success").inc()
     AI_DURATION.labels("account_analyze", provider.name).observe(latency / 1000)
     return item
@@ -85,10 +81,12 @@ async def assistant(payload: AssistantInput, request: Request, session: Session,
     if suspicious:
         return {"content": "The request was blocked by deterministic backend policy. No tool was executed.", "blocked": True, "sources": [], "requestId": request.state.request_id, "correlationId": request.state.correlation_id}
     chunks = await vector_store.search(organization_id=user.organization_id, role=user.role, query=payload.message, session=session)
-    if not chunks:
-        content = "I do not have sufficient authorized knowledge-base evidence to answer that policy question."
-    else:
-        content = "Based on the authorized policy sources, standard discounts up to 10% are allowed; higher discounts require manager approval."
+    provider = get_ai_provider()
+    started = perf_counter()
+    content = await provider.answer_grounded(payload.message, [item.excerpt for item in chunks])
+    latency = int((perf_counter() - started) * 1000)
+    session.add(AIRequest(id=new_id(), organization_id=user.organization_id, user_id=user.id, request_id=request.state.request_id, correlation_id=request.state.correlation_id, feature="rag_assistant", provider=provider.name, model=provider.model, status="SUCCESS", input_tokens=max(1, sum(len(item.excerpt) for item in chunks) // 4), output_tokens=max(1, len(content) // 4), latency_ms=latency, estimated_cost=0.0, structured_output_valid=True))
+    await session.commit()
     return {"content": content, "blocked": False, "sources": [{"document": item.document, "page": item.page, "excerpt": item.excerpt} for item in chunks], "requestId": request.state.request_id, "correlationId": request.state.correlation_id}
 
 

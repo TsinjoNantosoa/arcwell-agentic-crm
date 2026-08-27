@@ -1,4 +1,11 @@
-from typing import TypedDict
+from time import perf_counter
+from typing import Any, TypedDict, cast
+
+from sqlalchemy import select
+
+from app.db.base import new_id
+from app.models.entities import Account, AccountIntelligence, Activity, AIRequest, AuditEvent, Contact, Opportunity, Task
+from app.rag.vector_store import vector_store
 
 try:
     from langgraph.graph import END, START, StateGraph
@@ -25,6 +32,7 @@ class AccountGraphState(TypedDict, total=False):
     proposed_actions: list[dict[str, object]]
     policy_decisions: list[dict[str, object]]
     errors: list[str]
+    persisted_item: object
 
 
 def _validate(state: AccountGraphState) -> AccountGraphState:
@@ -72,3 +80,70 @@ def build_account_graph():
 
 
 account_graph = build_account_graph()
+
+
+async def execute_account_intelligence_graph(*, session: Any, user: Any, account_id: str, request_id: str, correlation_id: str, provider: Any) -> AccountGraphState:
+    """Run loading, retrieval, generation, policy and persistence inside LangGraph."""
+    started = perf_counter()
+
+    async def load_crm(state: AccountGraphState) -> AccountGraphState:
+        account = await session.scalar(select(Account).where(Account.id == account_id, Account.organization_id == user.organization_id))
+        if account is None:
+            return {"errors": ["ACCOUNT_NOT_FOUND"]}
+        contact = await session.scalar(select(Contact).where(Contact.account_id == account_id, Contact.organization_id == user.organization_id).order_by(Contact.is_primary.desc()))
+        if contact is None:
+            return {"errors": ["CONTACT_NOT_FOUND"]}
+        activities = list((await session.scalars(select(Activity).where(Activity.account_id == account_id, Activity.organization_id == user.organization_id).limit(10))).all())
+        tasks = list((await session.scalars(select(Task).where(Task.account_id == account_id, Task.organization_id == user.organization_id).limit(10))).all())
+        opportunities = list((await session.scalars(select(Opportunity).where(Opportunity.account_id == account_id, Opportunity.organization_id == user.organization_id).limit(10))).all())
+        return {"account": {"id": account.id, "name": account.name, "industry": account.industry}, "contacts": [{"id": contact.id, "name": f"{contact.first_name} {contact.last_name}", "first_name": contact.first_name, "jobTitle": contact.job_title}], "activities": [{"title": value.title, "description": value.description} for value in activities], "tasks": [{"title": value.title, "status": value.status} for value in tasks], "opportunities": [{"name": value.name, "stage": value.stage, "amount": value.amount} for value in opportunities]}
+
+    async def retrieve(state: AccountGraphState) -> AccountGraphState:
+        account = state.get("account", {})
+        chunks = await vector_store.search(organization_id=user.organization_id, role=user.role, query=f"{account.get('name', '')} {account.get('industry', '')}", session=session)
+        return {"retrieved_documents": [{"document": value.document, "page": value.page, "excerpt": value.excerpt} for value in chunks]}
+
+    async def generate(state: AccountGraphState) -> AccountGraphState:
+        context = _build_context(state)["context"]
+        evidence = "\n".join(str(value.get("excerpt", "")) for value in state.get("retrieved_documents", []))
+        grounded_context = f"{context}\nAuthorized knowledge evidence:\n{evidence}"
+        account = state["account"]
+        contact = state["contacts"][0]
+        summary = await provider.summarize(grounded_context)
+        recommendation = await provider.recommend(grounded_context)
+        subject, body = await provider.draft_email(str(account["name"]), str(contact["first_name"]), grounded_context)
+        return {"context": grounded_context, "summary": summary, "recommendation": recommendation.model_dump(), "draft": {"subject": subject, "body": body}}
+
+    async def persist(state: AccountGraphState) -> AccountGraphState:
+        account = state["account"]
+        contact = state["contacts"][0]
+        recommendation = state["recommendation"]
+        draft = state["draft"]
+        confidence = cast(float, recommendation["confidence"])
+        evidence = cast(list[str], recommendation["evidence"])
+        item = AccountIntelligence(id=new_id(), organization_id=user.organization_id, account_id=str(account["id"]), primary_contact_id=str(contact["id"]), summary=state["summary"], main_interest=str(recommendation["action"]), objections=[], recommendation=str(recommendation["action"]), recommendation_reason=str(recommendation["reason"]), confidence=confidence, email_subject=draft["subject"], email_body=draft["body"], evidence=evidence, request_id=request_id, correlation_id=correlation_id)
+        latency = int((perf_counter() - started) * 1000)
+        session.add_all([item, AIRequest(id=new_id(), organization_id=user.organization_id, user_id=user.id, request_id=request_id, correlation_id=correlation_id, feature="account_analyze", provider=provider.name, model=provider.model, status="SUCCESS", input_tokens=max(1, len(state["context"]) // 4), output_tokens=max(1, (len(state["summary"]) + len(draft["body"])) // 4), latency_ms=latency, estimated_cost=0.0, structured_output_valid=True), AuditEvent(id=new_id(), organization_id=user.organization_id, actor_user_id=user.id, actor_name=user.name, event="ACCOUNT_INTELLIGENCE_GENERATED", resource_type="Account", resource_id=str(account["id"]), resource_label=str(account["name"]), action="LangGraph analysis", before=None, after={"recommendation": recommendation["action"]}, request_id=request_id, correlation_id=correlation_id, status="Success", metadata_json={"provider": provider.name, "model": provider.model, "graph": "account-intelligence-v2"})])
+        await session.commit()
+        return {"persisted_item": item}  # type: ignore[typeddict-unknown-key]
+
+    if StateGraph is None:
+        state: AccountGraphState = {"account_id": account_id, "request_id": request_id, "correlation_id": correlation_id, "organization_id": user.organization_id, "user_id": user.id, "errors": []}
+        for node in (load_crm, retrieve, generate, persist):
+            state.update(await node(state))
+        return state
+    graph = StateGraph(AccountGraphState)
+    graph.add_node("validate", _validate)
+    graph.add_node("load_tenant_crm", load_crm)
+    graph.add_node("retrieve_authorized_rag", retrieve)
+    graph.add_node("generate_structured_outputs", generate)
+    graph.add_node("evaluate_policy", _safety)
+    graph.add_node("persist_and_audit", persist)
+    graph.add_edge(START, "validate")
+    graph.add_edge("validate", "load_tenant_crm")
+    graph.add_edge("load_tenant_crm", "retrieve_authorized_rag")
+    graph.add_edge("retrieve_authorized_rag", "generate_structured_outputs")
+    graph.add_edge("generate_structured_outputs", "evaluate_policy")
+    graph.add_edge("evaluate_policy", "persist_and_audit")
+    graph.add_edge("persist_and_audit", END)
+    return await graph.compile().ainvoke({"account_id": account_id, "request_id": request_id, "correlation_id": correlation_id, "organization_id": user.organization_id, "user_id": user.id, "errors": []})
