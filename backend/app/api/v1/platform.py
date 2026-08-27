@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import hmac
 import json
@@ -8,7 +9,7 @@ from typing import Annotated, cast
 from urllib.parse import parse_qsl
 
 from fastapi import APIRouter, Depends, File, Header, Query, Request, UploadFile
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -29,15 +30,19 @@ from app.models.entities import (
     AutomationRun,
     Call,
     CallAnalysis,
+    KnowledgeChunk,
     KnowledgeDocument,
     Lead,
     Opportunity,
     OutboxEvent,
+    SyncRun,
     Task,
     ToolProposal,
     User,
     WebhookEvent,
 )
+from app.observability import prometheus_sample_total
+from app.services.model_pricing import ModelPricingRegistry
 from app.services.rbac import require_permission
 from app.services.tool_proposals import register_tool_proposal
 
@@ -100,7 +105,9 @@ async def analyze_call(call_id: str, request: Request, session: Session, user: A
     item.request_id = request.state.request_id
     item.correlation_id = request.state.correlation_id
     session.add(CallAnalysis(id=new_id(), organization_id=user.organization_id, call_id=item.id, provider=provider.name, model=provider.model, prompt_version="call-analysis-v2", summary=output.summary, sentiment=output.sentiment, intent=output.intent, objections=output.objections, follow_up_required=output.follow_up_required, quality=output.quality, recommended_action=output.recommended_action, proposed_actions=output.proposed_actions, confidence=output.confidence, request_id=request.state.request_id, correlation_id=request.state.correlation_id))
-    session.add(AIRequest(id=new_id(), organization_id=user.organization_id, user_id=user.id, request_id=request.state.request_id, correlation_id=request.state.correlation_id, feature="call_analyze", provider=provider.name, model=provider.model, status="SUCCESS", input_tokens=max(1, len(transcript) // 4), output_tokens=max(1, len(output.summary) // 4), latency_ms=latency_ms, estimated_cost=0.0, structured_output_valid=True))
+    input_tokens = max(1, len(transcript) // 4)
+    output_tokens = max(1, len(output.summary) // 4)
+    session.add(AIRequest(id=new_id(), organization_id=user.organization_id, user_id=user.id, request_id=request.state.request_id, correlation_id=request.state.correlation_id, feature="call_analyze", provider=provider.name, model=provider.model, status="SUCCESS", input_tokens=input_tokens, output_tokens=output_tokens, latency_ms=latency_ms, estimated_cost=ModelPricingRegistry.estimate(provider=provider.name, input_tokens=input_tokens, output_tokens=output_tokens), structured_output_valid=True))
     await session.commit()
     return call_json(item)
 
@@ -173,9 +180,8 @@ async def upload_document(request: Request, session: Session, user: Annotated[Cu
     session.add(item)
     await session.commit()
     if settings.app_env == "test":
-        from app.rag.pipeline import ingest_knowledge_document
-        await ingest_knowledge_document(session, item)
-        await session.commit()
+        from app.rag.pipeline import ingest_knowledge_document_safely
+        await ingest_knowledge_document_safely(session, item.id)
     else:
         try:
             from app.workers.tasks import ingest_document
@@ -191,6 +197,20 @@ async def document_status(document_id: str, session: Session, user: Annotated[Cu
     if item is None:
         raise NotFoundError("DOCUMENT_NOT_FOUND", "Knowledge document not found")
     return {"id": item.id, "status": item.status, "chunks": item.chunk_count, "error": item.error}
+
+
+@router.delete("/knowledge/documents/{document_id}", tags=["Knowledge"], status_code=204)
+async def delete_document(document_id: str, session: Session, user: Annotated[CurrentUser, Depends(require_permission("knowledge.write"))]) -> None:
+    item = await session.scalar(select(KnowledgeDocument).where(KnowledgeDocument.id == document_id, KnowledgeDocument.organization_id == user.organization_id).with_for_update())
+    if item is None:
+        raise NotFoundError("DOCUMENT_NOT_FOUND", "Knowledge document not found")
+    from app.rag.vector_store import vector_store
+    await vector_store.delete_document(organization_id=user.organization_id, document_id=item.id)
+    await session.execute(delete(KnowledgeChunk).where(KnowledgeChunk.document_id == item.id, KnowledgeChunk.organization_id == user.organization_id))
+    path = Path(item.storage_path)
+    await asyncio.to_thread(path.unlink, missing_ok=True)
+    await session.delete(item)
+    await session.commit()
 
 
 @router.get("/integrations", tags=["Integrations"])
@@ -218,8 +238,20 @@ async def integration_detail(integration_id: str, session: Session, user: Annota
 
 @router.post("/integrations/{integration_id}/sync", tags=["Integrations"])
 async def integration_sync(integration_id: str, request: Request, session: Session, user: Annotated[CurrentUser, Depends(require_permission("integration.manage"))]) -> dict[str, object]:
-    await integration_detail(integration_id, session, user)
-    return {"status": "SIMULATED", "records": 1283, "failed": 2, "requestId": request.state.request_id, "correlationId": request.state.correlation_id}
+    from app.models.entities import Integration
+    integration = await session.scalar(select(Integration).where(Integration.id == integration_id, Integration.organization_id == user.organization_id))
+    if integration is None:
+        raise NotFoundError("INTEGRATION_NOT_FOUND", "Integration not found")
+    run = SyncRun(id=new_id(), organization_id=user.organization_id, integration_id=integration.id, direction="PULL", status="QUEUED", records_read=0, records_written=0, records_created=0, records_updated=0, records_skipped=0, records_failed=0, duration_ms=0, request_id=request.state.request_id, correlation_id=request.state.correlation_id)
+    session.add(run)
+    await session.commit()
+    if get_settings().app_env == "test":
+        from app.services.integration_sync import execute_sync_run
+        run = await execute_sync_run(session, run.id)
+    else:
+        from app.workers.tasks import run_integration_sync
+        run_integration_sync.delay(run.id)
+    return {"id": run.id, "status": run.status, "recordsRead": run.records_read, "recordsCreated": run.records_created, "recordsUpdated": run.records_updated, "recordsSkipped": run.records_skipped, "recordsFailed": run.records_failed, "durationMs": run.duration_ms, "requestId": run.request_id, "correlationId": run.correlation_id}
 
 
 @router.get("/automations", tags=["Automations"])
@@ -312,11 +344,15 @@ async def monitoring(session: Session, user: Annotated[CurrentUser, Depends(requ
     ai = list((await session.scalars(select(AIRequest).where(AIRequest.organization_id == org))).all())
     failed_runs = int(await session.scalar(select(func.count()).select_from(AutomationRun).where(AutomationRun.organization_id == org, AutomationRun.status == "FAILED")) or 0)
     tool_calls = int(await session.scalar(select(func.count()).select_from(ToolProposal).where(ToolProposal.organization_id == org)) or 0)
-    tool_failures = int(await session.scalar(select(func.count()).select_from(ToolProposal).where(ToolProposal.organization_id == org, ToolProposal.status == "DENIED")) or 0)
+    tool_failures = int(await session.scalar(select(func.count()).select_from(ToolProposal).where(ToolProposal.organization_id == org, ToolProposal.status.in_(["BLOCKED", "FAILED"]))) or 0)
     queue_depth = int(await session.scalar(select(func.count()).select_from(OutboxEvent).where(OutboxEvent.organization_id == org, OutboxEvent.status.in_(["PENDING", "RETRY"]))) or 0)
+    automation_runs_count = int(await session.scalar(select(func.count()).select_from(AutomationRun).where(AutomationRun.organization_id == org)) or 0)
     rag_requests = [value for value in ai if value.feature == "rag_assistant"]
     settings = get_settings()
-    return {"apiRequests": len(ai) + tool_calls, "apiErrorRate": round((sum(1 for value in ai if value.status != "SUCCESS") + tool_failures) * 100 / max(1, len(ai) + tool_calls), 2), "averageApiLatencyMs": round(sum(item.latency_ms for item in ai) / len(ai), 1) if ai else 0, "aiRequests": len(ai), "aiLatencyMs": round(sum(item.latency_ms for item in ai) / len(ai), 1) if ai else 0, "inputTokens": sum(item.input_tokens for item in ai), "outputTokens": sum(item.output_tokens for item in ai), "estimatedCost": round(sum(item.estimated_cost for item in ai), 4), "toolCalls": tool_calls, "toolFailures": tool_failures, "ragLatencyMs": round(sum(value.latency_ms for value in rag_requests) / len(rag_requests), 1) if rag_requests else 0, "queueDepth": queue_depth, "failedJobs": failed_runs, "services": [{"name": "PostgreSQL", "status": "Healthy"}, {"name": "Redis", "status": "Configured"}, {"name": "Qdrant", "status": settings.vector_store_provider.upper()}, {"name": "AI Provider", "status": settings.ai_provider.upper()}]}
+    http_requests = int(prometheus_sample_total("http_requests_total"))
+    http_errors = int(prometheus_sample_total("http_errors_total"))
+    http_duration = prometheus_sample_total("http_request_duration_seconds_sum")
+    return {"httpRequests": http_requests, "httpErrorRate": round(http_errors * 100 / max(1, http_requests), 2), "averageHttpLatency": round(http_duration * 1000 / max(1, http_requests), 1), "apiRequests": http_requests, "apiErrorRate": round(http_errors * 100 / max(1, http_requests), 2), "averageApiLatencyMs": round(http_duration * 1000 / max(1, http_requests), 1), "aiRequests": len(ai), "aiLatencyMs": round(sum(item.latency_ms for item in ai) / len(ai), 1) if ai else 0, "inputTokens": sum(item.input_tokens for item in ai), "outputTokens": sum(item.output_tokens for item in ai), "estimatedCost": round(sum(item.estimated_cost for item in ai), 4), "toolCalls": tool_calls, "toolFailures": tool_failures, "automationRuns": automation_runs_count, "automationFailures": failed_runs, "ragLatencyMs": round(sum(value.latency_ms for value in rag_requests) / len(rag_requests), 1) if rag_requests else 0, "queueDepth": queue_depth, "failedJobs": failed_runs, "services": [{"name": "PostgreSQL", "status": "Healthy"}, {"name": "Redis", "status": "Configured"}, {"name": "Qdrant", "status": settings.vector_store_provider.upper()}, {"name": "AI Provider", "status": "SIMULATED" if settings.ai_provider == "mock" else "CONFIGURED"}]}
 
 
 @router.post("/webhooks/{provider}", tags=["Integrations"], status_code=202)

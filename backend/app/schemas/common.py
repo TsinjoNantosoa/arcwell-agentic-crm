@@ -131,6 +131,30 @@ class NextActionOutput(APIModel):
     evidence: list[str]
 
 
+class EmailDraftOutput(APIModel):
+    subject: str
+    body: str
+
+
+class CRMActionProposalOutput(APIModel):
+    tool_name: Literal["create_task_proposal", "update_lead_proposal", "update_opportunity_proposal", "send_email_proposal", "schedule_meeting_proposal"]
+    resource_type: str
+    resource_id: str
+    current_value: str
+    proposed_value: str
+    arguments: dict[str, object]
+    reason: str
+    confidence: float = Field(ge=0, le=1)
+    risk_level: Literal["LOW", "MEDIUM", "HIGH"] = "MEDIUM"
+
+
+class AccountAIOutput(APIModel):
+    summary: str
+    recommendation: NextActionOutput
+    email_draft: EmailDraftOutput | None = None
+    proposed_actions: list[CRMActionProposalOutput] = Field(default_factory=list)
+
+
 class CallAnalysisOutput(APIModel):
     summary: str
     sentiment: Literal["POSITIVE", "NEUTRAL", "NEGATIVE"]

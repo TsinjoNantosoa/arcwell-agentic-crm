@@ -4,6 +4,7 @@ import { approvalsApi } from "../services/approvals.api";
 import { automationsApi } from "../services/automations.api";
 import { knowledgeApi } from "../services/knowledge.api";
 import { callsApi } from "../services/calls.api";
+import { integrationsApi } from "../services/integrations.api";
 
 export const keys = {
   leads: ["leads"] as const,
@@ -95,6 +96,13 @@ export const useIntegration = (id?: string) =>
     queryFn: () => dataProvider.getIntegration(id!),
     enabled: Boolean(id),
   });
+export const useSyncIntegration = () => {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: integrationsApi.sync,
+    onSuccess: () => void client.invalidateQueries({ queryKey: keys.integrations }),
+  });
+};
 export const useCalls = () =>
   useQuery({ queryKey: keys.calls, queryFn: () => dataProvider.getCalls() });
 export const useCall = (id?: string) =>

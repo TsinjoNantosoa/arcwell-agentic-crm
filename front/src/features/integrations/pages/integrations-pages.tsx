@@ -19,7 +19,7 @@ import { PageHeader } from "../../../components/shared";
 import { Badge, Button, Card, PageLoader } from "../../../components/ui";
 import { ResourceState } from "../../../components/resource-state";
 import { TechnicalDetails } from "../../../components/technical-details";
-import { useIntegration, useIntegrations } from "../../../hooks/use-data";
+import { useIntegration, useIntegrations, useSyncIntegration } from "../../../hooks/use-data";
 
 const iconFor = (name: string) =>
   name === "SuiteCRM"
@@ -172,6 +172,7 @@ export function IntegrationsPage() {
 export function CRMIntegrationPage() {
   const navigate = useNavigate();
   const query = useIntegration("suitecrm");
+  const sync = useSyncIntegration();
   const crm = query.data;
   return (
     <ResourceState
@@ -196,15 +197,14 @@ export function CRMIntegrationPage() {
             description="REST API V8 · OAuth 2.0 · Bidirectional proposal workflow"
             actions={
               <>
-                <Badge tone="warning">Simulated connection</Badge>
+                <Badge tone={crm.status === "CONNECTED" ? "success" : "warning"}>{crm.status}</Badge>
                 <Button
                   variant="outline"
-                  onClick={() =>
-                    toast.success("Mock synchronization completed")
-                  }
+                  disabled={sync.isPending}
+                  onClick={() => sync.mutate(crm.id, { onSuccess: (run) => toast.success(`Sync ${run.status}: ${run.recordsCreated} created, ${run.recordsUpdated} updated, ${run.recordsFailed} failed`), onError: () => toast.error("Synchronization failed") })}
                 >
                   <RefreshCcw />
-                  Run mock sync
+                  {sync.isPending ? "Starting sync…" : "Run sync"}
                 </Button>
               </>
             }

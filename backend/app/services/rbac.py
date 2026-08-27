@@ -13,11 +13,14 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "call.read", "ai.summary", "ai.recommendation", "ai.draft", "approval.read",
         "approval.approve", "knowledge.read", "knowledge.write", "automation.read",
         "automation.retry", "audit.read", "monitoring.read",
+        "communication.send", "appointment.create",
+        "integration.manage",
     },
     "SALES_REP": {
         "lead.read", "lead.create", "lead.update", "account.read", "opportunity.read",
         "task.read", "task.create", "task.update", "call.read", "ai.summary",
         "ai.recommendation", "ai.draft", "approval.read", "knowledge.read", "automation.read",
+        "communication.send", "appointment.create",
     },
 }
 

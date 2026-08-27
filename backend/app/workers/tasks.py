@@ -5,10 +5,11 @@ from celery.utils.log import get_task_logger
 from sqlalchemy import or_, select
 
 from app.db.session import SessionFactory
-from app.models.entities import AutomationNodeRun, AutomationRun, KnowledgeDocument, OutboxEvent, WebhookEvent
+from app.models.entities import AutomationNodeRun, AutomationRun, OutboxEvent, WebhookEvent
 from app.observability import BACKGROUND_JOBS
-from app.rag.pipeline import ingest_knowledge_document
-from app.services.automation_engine import execute_automation_node, process_automation_event
+from app.rag.pipeline import ingest_knowledge_document_safely
+from app.services.automation_engine import process_automation_event, retry_automation_node
+from app.services.integration_sync import execute_sync_run
 from app.workers.celery_app import celery_app
 
 logger = get_task_logger(__name__)
@@ -22,11 +23,7 @@ def run_async(coro):  # type: ignore[no-untyped-def]
 def ingest_document(self, document_id: str) -> None:  # type: ignore[no-untyped-def]
     async def execute() -> None:
         async with SessionFactory() as session:
-            item = await session.get(KnowledgeDocument, document_id)
-            if item is None:
-                return
-            await ingest_knowledge_document(session, item)
-            await session.commit()
+            await ingest_knowledge_document_safely(session, document_id)
     run_async(execute())
     BACKGROUND_JOBS.labels("ingest_document", "success").inc()
 
@@ -55,13 +52,7 @@ def retry_failed_node(self, run_id: str, node_id: str) -> None:  # type: ignore[
             node = await session.get(AutomationNodeRun, node_id)
             if run is None or node is None:
                 return
-            try:
-                await execute_automation_node(node, node.input)
-            except Exception:
-                run.status = "FAILED"
-                await session.commit()
-                raise
-            run.status = "SUCCESS" if all(value.status == "SUCCESS" for value in run.nodes) else "FAILED"
+            await retry_automation_node(session, run, node)
             run.finished_at = datetime.now(UTC)
             await session.commit()
     run_async(execute())
@@ -90,4 +81,12 @@ def process_outbox() -> None:
                         event.status = "RETRY"
                         event.next_attempt_at = now + timedelta(seconds=2 ** event.attempts)
             await session.commit()
+    run_async(execute())
+
+
+@celery_app.task(bind=True, autoretry_for=(OSError,), retry_backoff=True, retry_jitter=True, max_retries=4)
+def run_integration_sync(self, run_id: str) -> None:  # type: ignore[no-untyped-def]
+    async def execute() -> None:
+        async with SessionFactory() as session:
+            await execute_sync_run(session, run_id)
     run_async(execute())

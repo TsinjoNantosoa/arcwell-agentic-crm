@@ -35,6 +35,7 @@ export interface DataProvider {
   ): Promise<Approval>;
   getIntegrations(): Promise<CRMIntegration[]>;
   getIntegration(id: string): Promise<CRMIntegration | null>;
+  syncIntegration(id: string): Promise<SyncRunResult>;
   getCalls(): Promise<Call[]>;
   getCall(id: string): Promise<Call | null>;
   submitCallProposals(id: string): Promise<Approval[]>;
@@ -56,6 +57,19 @@ export interface DataProvider {
       kind: "Lead" | "Account";
     }>
   >;
+}
+
+export interface SyncRunResult {
+  id: string;
+  status: "QUEUED" | "RUNNING" | "SUCCESS" | "PARTIAL_SUCCESS" | "FAILED";
+  recordsRead: number;
+  recordsCreated: number;
+  recordsUpdated: number;
+  recordsSkipped: number;
+  recordsFailed: number;
+  durationMs: number;
+  requestId: string;
+  correlationId: string;
 }
 
 const approvalState = structuredClone(mockSnapshot.approvals);
@@ -156,6 +170,10 @@ const mockProvider: DataProvider = {
     return structuredClone(
       mockSnapshot.integrations.find((item) => item.id === id) ?? null,
     );
+  },
+  async syncIntegration(id) {
+    await wait(400);
+    return { id: `sync-${crypto.randomUUID()}`, status: "SUCCESS", recordsRead: 0, recordsCreated: 0, recordsUpdated: 0, recordsSkipped: 0, recordsFailed: 0, durationMs: 0, requestId: `req_${id}`, correlationId: `corr_${id}` };
   },
   async getCalls() {
     await wait();
@@ -284,6 +302,7 @@ const realProvider: DataProvider = {
     }),
   getIntegrations: () => apiClient.request("/integrations"),
   getIntegration: (id) => apiClient.request(`/integrations/${id}`),
+  syncIntegration: (id) => apiClient.request(`/integrations/${id}/sync`, { method: "POST" }),
   getCalls: () => apiClient.request("/calls"),
   getCall: (id) => apiClient.request(`/calls/${id}`),
   submitCallProposals: (id) =>

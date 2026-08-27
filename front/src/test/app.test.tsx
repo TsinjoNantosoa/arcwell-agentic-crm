@@ -42,7 +42,7 @@ describe("authentication", () => {
       screen.getByRole("heading", { name: /welcome back/i }),
     ).toBeInTheDocument();
     expect(screen.getByLabelText(/work email/i)).toHaveValue(
-      "sarah@arcwell.ai",
+      "manager@arcwell.demo",
     );
   });
 

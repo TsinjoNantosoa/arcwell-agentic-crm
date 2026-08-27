@@ -40,6 +40,7 @@ services:
       DATABASE_URL: postgresql+asyncpg://arcwell:arcwell@postgres:5432/arcwell
       REDIS_URL: redis://redis:6379/0
       QDRANT_URL: http://qdrant:6333
+      QDRANT_TIMEOUT_SECONDS: 30
       VECTOR_STORE_PROVIDER: qdrant
       EMBEDDING_PROVIDER: mock
       JWT_SECRET_KEY: docker-development-secret-change-in-production

@@ -1,5 +1,4 @@
 import logging
-from datetime import date
 from typing import Protocol
 
 import httpx
@@ -9,6 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.exceptions import AppError
 from app.db.base import new_id
+from app.integrations.crm.dto import CRMAccount, CRMContact, CRMLead, CRMOpportunity, CRMTask, CRMTaskCommand
+from app.integrations.crm.suitecrm_mapper import SuiteCRMMapper
 from app.models.entities import Account, Contact, Lead, Opportunity, Task
 
 logger = logging.getLogger(__name__)
@@ -51,13 +52,14 @@ class CRMConflictError(CRMError):
 
 class CRMConnector(Protocol):
     async def health(self) -> dict[str, object]: ...
-    async def get_lead(self, lead_id: str) -> dict[str, object]: ...
-    async def update_lead(self, lead_id: str, values: dict[str, object], idempotency_key: str) -> dict[str, object]: ...
-    async def get_account(self, account_id: str) -> dict[str, object]: ...
-    async def get_opportunity(self, opportunity_id: str) -> dict[str, object]: ...
-    async def update_opportunity(self, opportunity_id: str, values: dict[str, object], idempotency_key: str) -> dict[str, object]: ...
-    async def create_task(self, values: dict[str, object], idempotency_key: str) -> dict[str, object]: ...
-    async def update_contact(self, contact_id: str, values: dict[str, object], idempotency_key: str) -> dict[str, object]: ...
+    async def get_lead(self, lead_id: str) -> CRMLead: ...
+    async def update_lead(self, lead_id: str, values: dict[str, object], idempotency_key: str) -> CRMLead: ...
+    async def get_account(self, account_id: str) -> CRMAccount: ...
+    async def get_opportunity(self, opportunity_id: str) -> CRMOpportunity: ...
+    async def update_opportunity(self, opportunity_id: str, values: dict[str, object], idempotency_key: str) -> CRMOpportunity: ...
+    async def create_task(self, command: CRMTaskCommand, idempotency_key: str) -> CRMTask: ...
+    async def update_contact(self, contact_id: str, values: dict[str, object], idempotency_key: str) -> CRMContact: ...
+    async def list_accounts(self) -> list[CRMAccount]: ...
 
 
 class LocalCRMConnector:
@@ -68,87 +70,97 @@ class LocalCRMConnector:
     async def health(self) -> dict[str, object]:
         return {"status": "CONNECTED", "provider": "local", "latencyMs": 0}
 
-    async def get_lead(self, lead_id: str) -> dict[str, object]:
+    async def get_lead(self, lead_id: str) -> CRMLead:
         item = await self.session.scalar(select(Lead).where(Lead.id == lead_id, Lead.organization_id == self.organization_id).with_for_update())
         if item is None:
             raise CRMResourceNotFound("Lead")
-        return {"id": item.id, "account_id": item.account_id, "owner_id": item.owner_id, "status": item.status}
+        return CRMLead(id=item.id, account_id=item.account_id, owner_id=item.owner_id, status=item.status, email=item.email)
 
-    async def update_lead(self, lead_id: str, values: dict[str, object], idempotency_key: str) -> dict[str, object]:
+    async def update_lead(self, lead_id: str, values: dict[str, object], idempotency_key: str) -> CRMLead:
+        del idempotency_key
         item = await self.session.scalar(select(Lead).where(Lead.id == lead_id, Lead.organization_id == self.organization_id).with_for_update())
         if item is None:
             raise CRMResourceNotFound("Lead")
         for key in {"status", "score", "owner_id", "phone", "job_title"} & values.keys():
             setattr(item, key, values[key])
-        return {"id": item.id, **values, "idempotencyKey": idempotency_key, "provider": "local"}
+        return CRMLead(id=item.id, account_id=item.account_id, owner_id=item.owner_id, status=item.status, email=item.email)
 
-    async def get_account(self, account_id: str) -> dict[str, object]:
+    async def get_account(self, account_id: str) -> CRMAccount:
         item = await self.session.scalar(select(Account).where(Account.id == account_id, Account.organization_id == self.organization_id))
         if item is None:
             raise CRMResourceNotFound("Account")
-        return {"id": item.id, "name": item.name, "status": item.status}
+        return CRMAccount(id=item.id, name=item.name, industry=item.industry)
 
-    async def get_opportunity(self, opportunity_id: str) -> dict[str, object]:
+    async def get_opportunity(self, opportunity_id: str) -> CRMOpportunity:
         item = await self.session.scalar(select(Opportunity).where(Opportunity.id == opportunity_id, Opportunity.organization_id == self.organization_id).with_for_update())
         if item is None:
             raise CRMResourceNotFound("Opportunity")
-        return {"id": item.id, "stage": item.stage, "account_id": item.account_id}
+        return CRMOpportunity(id=item.id, stage=item.stage, amount=item.amount, account_id=item.account_id)
 
-    async def update_opportunity(self, opportunity_id: str, values: dict[str, object], idempotency_key: str) -> dict[str, object]:
+    async def update_opportunity(self, opportunity_id: str, values: dict[str, object], idempotency_key: str) -> CRMOpportunity:
+        del idempotency_key
         item = await self.session.scalar(select(Opportunity).where(Opportunity.id == opportunity_id, Opportunity.organization_id == self.organization_id).with_for_update())
         if item is None:
             raise CRMResourceNotFound("Opportunity")
         for key in {"stage", "probability", "amount"} & values.keys():
             setattr(item, key, values[key])
-        return {"id": item.id, **values, "idempotencyKey": idempotency_key, "provider": "local"}
+        return CRMOpportunity(id=item.id, stage=item.stage, amount=item.amount, account_id=item.account_id)
 
-    async def create_task(self, values: dict[str, object], idempotency_key: str) -> dict[str, object]:
-        due_date = values.get("due_date")
-        if not isinstance(due_date, date):
-            raise CRMValidationError("Task due_date must be a date")
+    async def create_task(self, command: CRMTaskCommand, idempotency_key: str) -> CRMTask:
+        del idempotency_key
         item = Task(
-            id=new_id(), organization_id=self.organization_id, account_id=str(values["account_id"]),
-            lead_id=str(values["lead_id"]) if values.get("lead_id") else None,
-            title=str(values["title"]), description=str(values.get("description", "")),
-            priority=str(values.get("priority", "MEDIUM")), owner_id=str(values["owner_id"]) if values.get("owner_id") else None,
-            due_date=due_date, status=str(values.get("status", "OPEN")), category=str(values.get("category", "Sales")),
+            id=new_id(), organization_id=self.organization_id, account_id=command.account_id,
+            lead_id=command.lead_id, title=command.title, description=command.description,
+            priority=command.priority, owner_id=command.owner_id, due_date=command.due_date,
+            status=command.status, category=command.category,
         )
         self.session.add(item)
-        return {"id": item.id, "idempotencyKey": idempotency_key, "provider": "local"}
+        return CRMTask(id=item.id, title=item.title, status=item.status)
 
-    async def update_contact(self, contact_id: str, values: dict[str, object], idempotency_key: str) -> dict[str, object]:
+    async def update_contact(self, contact_id: str, values: dict[str, object], idempotency_key: str) -> CRMContact:
+        del idempotency_key
         item = await self.session.scalar(select(Contact).where(Contact.id == contact_id, Contact.organization_id == self.organization_id).with_for_update())
         if item is None:
             raise CRMResourceNotFound("Contact")
         for key in {"first_name", "last_name", "job_title", "email", "phone", "is_primary"} & values.keys():
             setattr(item, key, values[key])
-        return {"id": item.id, **values, "idempotencyKey": idempotency_key, "provider": "local"}
+        return CRMContact(id=item.id, first_name=item.first_name, last_name=item.last_name, email=item.email)
+
+    async def list_accounts(self) -> list[CRMAccount]:
+        items = (await self.session.scalars(select(Account).where(Account.organization_id == self.organization_id))).all()
+        return [CRMAccount(id=item.id, name=item.name, industry=item.industry) for item in items]
 
 
 class MockCRMConnector:
     async def health(self) -> dict[str, object]:
         return {"status": "SIMULATED", "provider": "mock", "latencyMs": 0}
 
-    async def get_lead(self, lead_id: str) -> dict[str, object]:
-        return {"id": lead_id, "status": "SIMULATED"}
+    async def get_lead(self, lead_id: str) -> CRMLead:
+        return CRMLead(id=lead_id, status="SIMULATED", simulated=True)
 
-    async def update_lead(self, lead_id: str, values: dict[str, object], idempotency_key: str) -> dict[str, object]:
-        return {"id": lead_id, **values, "idempotencyKey": idempotency_key, "status": "SIMULATED"}
+    async def update_lead(self, lead_id: str, values: dict[str, object], idempotency_key: str) -> CRMLead:
+        del idempotency_key
+        return CRMLead(id=lead_id, status=str(values.get("status", "SIMULATED")), simulated=True)
 
-    async def get_account(self, account_id: str) -> dict[str, object]:
-        return {"id": account_id, "status": "SIMULATED"}
+    async def get_account(self, account_id: str) -> CRMAccount:
+        return CRMAccount(id=account_id, name="SIMULATED", simulated=True)
 
-    async def get_opportunity(self, opportunity_id: str) -> dict[str, object]:
-        return {"id": opportunity_id, "stage": "SIMULATED"}
+    async def get_opportunity(self, opportunity_id: str) -> CRMOpportunity:
+        return CRMOpportunity(id=opportunity_id, stage="SIMULATED", simulated=True)
 
-    async def update_opportunity(self, opportunity_id: str, values: dict[str, object], idempotency_key: str) -> dict[str, object]:
-        return {"id": opportunity_id, **values, "idempotencyKey": idempotency_key, "status": "SIMULATED"}
+    async def update_opportunity(self, opportunity_id: str, values: dict[str, object], idempotency_key: str) -> CRMOpportunity:
+        del idempotency_key
+        return CRMOpportunity(id=opportunity_id, stage=str(values.get("stage", "SIMULATED")), simulated=True)
 
-    async def create_task(self, values: dict[str, object], idempotency_key: str) -> dict[str, object]:
-        return {"id": f"simulated:{idempotency_key}", **values, "status": "SIMULATED"}
+    async def create_task(self, command: CRMTaskCommand, idempotency_key: str) -> CRMTask:
+        return CRMTask(id=f"simulated:{idempotency_key}", title=command.title, status="SIMULATED", simulated=True)
 
-    async def update_contact(self, contact_id: str, values: dict[str, object], idempotency_key: str) -> dict[str, object]:
-        return {"id": contact_id, **values, "idempotencyKey": idempotency_key, "status": "SIMULATED"}
+    async def update_contact(self, contact_id: str, values: dict[str, object], idempotency_key: str) -> CRMContact:
+        del idempotency_key
+        return CRMContact(id=contact_id, first_name=str(values.get("first_name")) if values.get("first_name") else None, last_name=str(values.get("last_name")) if values.get("last_name") else None, email=str(values.get("email")) if values.get("email") else None, simulated=True)
+
+    async def list_accounts(self) -> list[CRMAccount]:
+        return []
 
 
 class SuiteCRMConnector:
@@ -161,6 +173,7 @@ class SuiteCRMConnector:
         self.correlation_id = correlation_id
         self.client = httpx.AsyncClient(base_url=self.base_url, timeout=settings.suitecrm_timeout_seconds)
         self._token: str | None = None
+        self.mapper = SuiteCRMMapper()
 
     async def _authenticate(self) -> str:
         if self._token:
@@ -219,15 +232,34 @@ class SuiteCRMConnector:
         payload: dict[str, object] = {"data": {"type": module, "id": resource_id, "attributes": values}}
         return await self._request("PATCH", f"/Api/V8/module/{module}/{resource_id}", json=payload, idempotency_key=key)
 
-    async def get_lead(self, lead_id: str) -> dict[str, object]: return await self._get("Leads", lead_id)
-    async def update_lead(self, lead_id: str, values: dict[str, object], idempotency_key: str) -> dict[str, object]: return await self._update("Leads", lead_id, values, idempotency_key)
-    async def get_account(self, account_id: str) -> dict[str, object]: return await self._get("Accounts", account_id)
-    async def get_opportunity(self, opportunity_id: str) -> dict[str, object]: return await self._get("Opportunities", opportunity_id)
-    async def update_opportunity(self, opportunity_id: str, values: dict[str, object], idempotency_key: str) -> dict[str, object]: return await self._update("Opportunities", opportunity_id, values, idempotency_key)
-    async def create_task(self, values: dict[str, object], idempotency_key: str) -> dict[str, object]:
-        payload: dict[str, object] = {"data": {"type": "Tasks", "attributes": values}}
-        return await self._request("POST", "/Api/V8/module/Tasks", json=payload, idempotency_key=idempotency_key)
-    async def update_contact(self, contact_id: str, values: dict[str, object], idempotency_key: str) -> dict[str, object]: return await self._update("Contacts", contact_id, values, idempotency_key)
+    async def get_lead(self, lead_id: str) -> CRMLead:
+        return self.mapper.lead(await self._get("Leads", lead_id))
+
+    async def update_lead(self, lead_id: str, values: dict[str, object], idempotency_key: str) -> CRMLead:
+        return self.mapper.lead(await self._update("Leads", lead_id, self.mapper.lead_update(values), idempotency_key))
+
+    async def get_account(self, account_id: str) -> CRMAccount:
+        return self.mapper.account(await self._get("Accounts", account_id))
+
+    async def get_opportunity(self, opportunity_id: str) -> CRMOpportunity:
+        return self.mapper.opportunity(await self._get("Opportunities", opportunity_id))
+
+    async def update_opportunity(self, opportunity_id: str, values: dict[str, object], idempotency_key: str) -> CRMOpportunity:
+        return self.mapper.opportunity(await self._update("Opportunities", opportunity_id, self.mapper.opportunity_update(values), idempotency_key))
+
+    async def create_task(self, command: CRMTaskCommand, idempotency_key: str) -> CRMTask:
+        payload: dict[str, object] = {"data": {"type": "Tasks", "attributes": self.mapper.task_create(command)}}
+        return self.mapper.task(await self._request("POST", "/Api/V8/module/Tasks", json=payload, idempotency_key=idempotency_key))
+
+    async def update_contact(self, contact_id: str, values: dict[str, object], idempotency_key: str) -> CRMContact:
+        return self.mapper.contact(await self._update("Contacts", contact_id, self.mapper.contact_update(values), idempotency_key))
+
+    async def list_accounts(self) -> list[CRMAccount]:
+        response = await self._request("GET", "/Api/V8/module/Accounts?page[size]=200")
+        rows = response.get("data", [])
+        if not isinstance(rows, list):
+            raise CRMValidationError("SuiteCRM account list response is invalid")
+        return [self.mapper.account({"data": row}) for row in rows if isinstance(row, dict)]
 
 
 def get_crm_connector(session: AsyncSession, organization_id: str, request_id: str, correlation_id: str) -> CRMConnector:

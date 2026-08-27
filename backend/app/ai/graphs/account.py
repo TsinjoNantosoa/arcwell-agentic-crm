@@ -4,8 +4,10 @@ from typing import Any, TypedDict, cast
 from sqlalchemy import select
 
 from app.db.base import new_id
-from app.models.entities import Account, AccountIntelligence, Activity, AIRequest, AuditEvent, Contact, Opportunity, Task
+from app.models.entities import Account, AccountIntelligence, Activity, AIRequest, AuditEvent, Contact, Lead, Opportunity, Task
 from app.rag.vector_store import vector_store
+from app.services.model_pricing import ModelPricingRegistry
+from app.services.tool_proposals import register_tool_proposal
 
 try:
     from langgraph.graph import END, START, StateGraph
@@ -24,6 +26,7 @@ class AccountGraphState(TypedDict, total=False):
     activities: list[dict[str, object]]
     tasks: list[dict[str, object]]
     opportunities: list[dict[str, object]]
+    leads: list[dict[str, object]]
     retrieved_documents: list[dict[str, object]]
     context: str
     summary: str
@@ -96,7 +99,8 @@ async def execute_account_intelligence_graph(*, session: Any, user: Any, account
         activities = list((await session.scalars(select(Activity).where(Activity.account_id == account_id, Activity.organization_id == user.organization_id).limit(10))).all())
         tasks = list((await session.scalars(select(Task).where(Task.account_id == account_id, Task.organization_id == user.organization_id).limit(10))).all())
         opportunities = list((await session.scalars(select(Opportunity).where(Opportunity.account_id == account_id, Opportunity.organization_id == user.organization_id).limit(10))).all())
-        return {"account": {"id": account.id, "name": account.name, "industry": account.industry}, "contacts": [{"id": contact.id, "name": f"{contact.first_name} {contact.last_name}", "first_name": contact.first_name, "jobTitle": contact.job_title}], "activities": [{"title": value.title, "description": value.description} for value in activities], "tasks": [{"title": value.title, "status": value.status} for value in tasks], "opportunities": [{"name": value.name, "stage": value.stage, "amount": value.amount} for value in opportunities]}
+        leads = list((await session.scalars(select(Lead).where(Lead.account_id == account_id, Lead.organization_id == user.organization_id).limit(10))).all())
+        return {"account": {"id": account.id, "name": account.name, "industry": account.industry}, "contacts": [{"id": contact.id, "name": f"{contact.first_name} {contact.last_name}", "first_name": contact.first_name, "jobTitle": contact.job_title}], "activities": [{"title": value.title, "description": value.description} for value in activities], "tasks": [{"title": value.title, "status": value.status} for value in tasks], "opportunities": [{"id": value.id, "name": value.name, "stage": value.stage, "amount": value.amount} for value in opportunities], "leads": [{"id": value.id, "status": value.status, "name": f"{value.first_name} {value.last_name}"} for value in leads]}
 
     async def retrieve(state: AccountGraphState) -> AccountGraphState:
         account = state.get("account", {})
@@ -107,12 +111,10 @@ async def execute_account_intelligence_graph(*, session: Any, user: Any, account
         context = _build_context(state)["context"]
         evidence = "\n".join(str(value.get("excerpt", "")) for value in state.get("retrieved_documents", []))
         grounded_context = f"{context}\nAuthorized knowledge evidence:\n{evidence}"
-        account = state["account"]
-        contact = state["contacts"][0]
-        summary = await provider.summarize(grounded_context)
-        recommendation = await provider.recommend(grounded_context)
-        subject, body = await provider.draft_email(str(account["name"]), str(contact["first_name"]), grounded_context)
-        return {"context": grounded_context, "summary": summary, "recommendation": recommendation.model_dump(), "draft": {"subject": subject, "body": body}}
+        candidates = [{"id": str(value["id"]), "status": str(value["status"]), "resource_type": "Lead"} for value in state.get("leads", [])]
+        output = await provider.analyze_account(grounded_context, candidates)
+        draft = output.email_draft.model_dump() if output.email_draft else {"subject": "", "body": ""}
+        return {"context": grounded_context, "summary": output.summary, "recommendation": output.recommendation.model_dump(by_alias=False), "draft": draft, "proposed_actions": [value.model_dump(by_alias=False) for value in output.proposed_actions]}
 
     async def persist(state: AccountGraphState) -> AccountGraphState:
         account = state["account"]
@@ -123,7 +125,11 @@ async def execute_account_intelligence_graph(*, session: Any, user: Any, account
         evidence = cast(list[str], recommendation["evidence"])
         item = AccountIntelligence(id=new_id(), organization_id=user.organization_id, account_id=str(account["id"]), primary_contact_id=str(contact["id"]), summary=state["summary"], main_interest=str(recommendation["action"]), objections=[], recommendation=str(recommendation["action"]), recommendation_reason=str(recommendation["reason"]), confidence=confidence, email_subject=draft["subject"], email_body=draft["body"], evidence=evidence, request_id=request_id, correlation_id=correlation_id)
         latency = int((perf_counter() - started) * 1000)
-        session.add_all([item, AIRequest(id=new_id(), organization_id=user.organization_id, user_id=user.id, request_id=request_id, correlation_id=correlation_id, feature="account_analyze", provider=provider.name, model=provider.model, status="SUCCESS", input_tokens=max(1, len(state["context"]) // 4), output_tokens=max(1, (len(state["summary"]) + len(draft["body"])) // 4), latency_ms=latency, estimated_cost=0.0, structured_output_valid=True), AuditEvent(id=new_id(), organization_id=user.organization_id, actor_user_id=user.id, actor_name=user.name, event="ACCOUNT_INTELLIGENCE_GENERATED", resource_type="Account", resource_id=str(account["id"]), resource_label=str(account["name"]), action="LangGraph analysis", before=None, after={"recommendation": recommendation["action"]}, request_id=request_id, correlation_id=correlation_id, status="Success", metadata_json={"provider": provider.name, "model": provider.model, "graph": "account-intelligence-v2"})])
+        input_tokens = max(1, len(state["context"]) // 4)
+        output_tokens = max(1, (len(state["summary"]) + len(draft["body"])) // 4)
+        session.add_all([item, AIRequest(id=new_id(), organization_id=user.organization_id, user_id=user.id, request_id=request_id, correlation_id=correlation_id, feature="account_analyze", provider=provider.name, model=provider.model, status="SUCCESS", input_tokens=input_tokens, output_tokens=output_tokens, latency_ms=latency, estimated_cost=ModelPricingRegistry.estimate(provider=provider.name, input_tokens=input_tokens, output_tokens=output_tokens), structured_output_valid=True), AuditEvent(id=new_id(), organization_id=user.organization_id, actor_user_id=user.id, actor_name=user.name, event="ACCOUNT_INTELLIGENCE_GENERATED", resource_type="Account", resource_id=str(account["id"]), resource_label=str(account["name"]), action="LangGraph analysis", before=None, after={"recommendation": recommendation["action"]}, request_id=request_id, correlation_id=correlation_id, status="Success", metadata_json={"provider": provider.name, "model": provider.model, "graph": "account-intelligence-v3"})])
+        for action in state.get("proposed_actions", []):
+            await register_tool_proposal(session, organization_id=user.organization_id, user_id=user.id, user_name=user.name, role=user.role, request_id=request_id, correlation_id=correlation_id, account_id=str(account["id"]), resource_type=str(action["resource_type"]), resource_id=str(action["resource_id"]), resource_label=str(action["resource_id"]), agent="Account Intelligence Agent", tool_name=str(action["tool_name"]), arguments=cast(dict[str, object], action["arguments"]), current_value=str(action["current_value"]), proposed_value=str(action["proposed_value"]), reason=str(action["reason"]), evidence=evidence, confidence=float(cast(float, action["confidence"])), risk_level=str(action["risk_level"]))
         await session.commit()
         return {"persisted_item": item}  # type: ignore[typeddict-unknown-key]
 

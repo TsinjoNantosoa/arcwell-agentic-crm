@@ -3,7 +3,7 @@ from typing import Protocol
 from openai import AsyncOpenAI
 
 from app.core.config import get_settings
-from app.schemas.common import CallAnalysisOutput, NextActionOutput
+from app.schemas.common import AccountAIOutput, CallAnalysisOutput, CRMActionProposalOutput, EmailDraftOutput, NextActionOutput
 
 
 class AIProvider(Protocol):
@@ -15,6 +15,7 @@ class AIProvider(Protocol):
     async def draft_email(self, account_name: str, contact_name: str, context: str) -> tuple[str, str]: ...
     async def analyze_call(self, transcript: str) -> CallAnalysisOutput: ...
     async def answer_grounded(self, question: str, evidence: list[str]) -> str: ...
+    async def analyze_account(self, context: str, action_candidates: list[dict[str, str]]) -> AccountAIOutput: ...
 
 
 class MockAIProvider:
@@ -38,6 +39,15 @@ class MockAIProvider:
         if not evidence:
             return "I do not have sufficient authorized knowledge-base evidence to answer this question."
         return "Based only on the authorized sources: " + " ".join(evidence)[:900]
+
+    async def analyze_account(self, context: str, action_candidates: list[dict[str, str]]) -> AccountAIOutput:
+        recommendation = await self.recommend(context)
+        actions: list[CRMActionProposalOutput] = []
+        if action_candidates:
+            candidate = action_candidates[0]
+            actions.append(CRMActionProposalOutput(tool_name="update_lead_proposal", resource_type="Lead", resource_id=candidate["id"], current_value=candidate["status"], proposed_value="QUALIFIED", arguments={"lead_id": candidate["id"], "field": "status", "proposed_value": "QUALIFIED"}, reason="Account evidence indicates a qualified buying motion", confidence=recommendation.confidence))
+        subject, body = await self.draft_email("the account", "the primary contact", context)
+        return AccountAIOutput(summary=await self.summarize(context), recommendation=recommendation, email_draft=EmailDraftOutput(subject=subject, body=body), proposed_actions=actions)
 
 
 class OpenAIProvider:
@@ -79,6 +89,12 @@ class OpenAIProvider:
             ),
         )
         return response.output_text
+
+    async def analyze_account(self, context: str, action_candidates: list[dict[str, str]]) -> AccountAIOutput:
+        response = await self.client.responses.parse(model=self.model, input=f"Analyze this authorized account evidence and propose only schema-listed CRM actions. Candidate resources are authoritative; never invent an id.\nCandidates: {action_candidates}\nEvidence:\n{context}", text_format=AccountAIOutput)
+        if response.output_parsed is None:
+            raise ValueError("Account analysis structured output was missing")
+        return response.output_parsed
 
 
 def get_ai_provider() -> AIProvider:

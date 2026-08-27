@@ -24,6 +24,8 @@ class VectorStore(Protocol):
 
     async def index_chunks(self, chunks: list[KnowledgeChunk]) -> None: ...
 
+    async def delete_document(self, *, organization_id: str, document_id: str) -> None: ...
+
 
 def allowed_access_levels(role: str) -> list[str]:
     return ["Sales", "Public"] if role == "SALES_REP" else ["Sales", "Public", "Manager", "Admin"]
@@ -48,10 +50,13 @@ class DatabaseVectorStore:
     async def index_chunks(self, chunks: list[KnowledgeChunk]) -> None:
         del chunks
 
+    async def delete_document(self, *, organization_id: str, document_id: str) -> None:
+        del organization_id, document_id
+
 
 class QdrantVectorStore:
-    def __init__(self, url: str, embedding_provider: EmbeddingProvider | None = None, collection: str = "arcwell_knowledge") -> None:
-        self.client = AsyncQdrantClient(url=url)
+    def __init__(self, url: str, embedding_provider: EmbeddingProvider | None = None, collection: str = "arcwell_knowledge", timeout_seconds: float = 30.0) -> None:
+        self.client = AsyncQdrantClient(url=url, timeout=timeout_seconds)
         self.embedding_provider = embedding_provider or get_embedding_provider()
         self.collection = f"{collection}_{self.embedding_provider.name}_{self.embedding_provider.dimensions}"
 
@@ -115,6 +120,21 @@ class QdrantVectorStore:
             ],
         )
 
+    async def delete_document(self, *, organization_id: str, document_id: str) -> None:
+        await self.ensure_collection()
+        await self.client.delete(
+            collection_name=self.collection,
+            points_selector=models.FilterSelector(
+                filter=models.Filter(
+                    must=[
+                        models.FieldCondition(key="organization_id", match=models.MatchValue(value=organization_id)),
+                        models.FieldCondition(key="document_id", match=models.MatchValue(value=document_id)),
+                    ]
+                )
+            ),
+            wait=True,
+        )
+
 
 settings = get_settings()
-vector_store: VectorStore = QdrantVectorStore(settings.qdrant_url) if settings.vector_store_provider == "qdrant" else DatabaseVectorStore()
+vector_store: VectorStore = QdrantVectorStore(settings.qdrant_url, timeout_seconds=settings.qdrant_timeout_seconds) if settings.vector_store_provider == "qdrant" else DatabaseVectorStore()

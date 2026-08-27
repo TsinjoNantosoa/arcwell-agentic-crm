@@ -18,7 +18,7 @@ from app.api.v1.router import api_router
 from app.core.config import get_settings
 from app.core.exceptions import AppError
 from app.db.session import engine
-from app.observability import HTTP_DURATION, HTTP_REQUESTS
+from app.observability import HTTP_DURATION, HTTP_ERRORS, HTTP_REQUESTS
 
 settings = get_settings()
 structlog.configure(processors=[structlog.contextvars.merge_contextvars, structlog.processors.add_log_level, structlog.processors.TimeStamper(fmt="iso"), structlog.processors.JSONRenderer()])
@@ -54,6 +54,8 @@ async def request_context(request: Request, call_next):  # type: ignore[no-untyp
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
     HTTP_REQUESTS.labels(request.method, request.url.path, response.status_code).inc()
+    if response.status_code >= 400:
+        HTTP_ERRORS.labels(request.method, request.url.path, response.status_code).inc()
     HTTP_DURATION.labels(request.method, request.url.path).observe(duration)
     logger.info("http_request", method=request.method, path=request.url.path, status=response.status_code, duration_ms=round(duration * 1000, 2))
     return response
@@ -111,8 +113,16 @@ async def ready() -> dict[str, object]:
         checks["qdrant"] = "healthy" if response.is_success else "degraded"
     except Exception:
         checks["qdrant"] = "unavailable"
-    ready_status = all(checks.get(name) == "healthy" for name in ("postgresql", "redis", "qdrant"))
-    return JSONResponse({"status": "ready" if ready_status else "not_ready", "checks": checks}, status_code=200 if ready_status else 503)
+    required = ["postgresql", "redis"] + (["qdrant"] if settings.vector_store_provider == "qdrant" else [])
+    ready_status = all(checks.get(name) == "healthy" for name in required)
+    providers = {
+        "crm": "SIMULATED" if settings.crm_provider == "mock" else ("CONNECTED" if settings.crm_provider == "local" else "DEGRADED"),
+        "ai": "SIMULATED" if settings.ai_provider == "mock" else ("DEGRADED" if settings.openai_api_key else "NOT_CONFIGURED"),
+        "telephony": "SIMULATED" if settings.telephony_provider == "mock" else "DEGRADED",
+        "email": "SIMULATED" if settings.email_provider == "mock" else ("DEGRADED" if settings.sendgrid_api_key else "NOT_CONFIGURED"),
+        "transcription": "SIMULATED" if settings.transcription_provider == "mock" else ("DEGRADED" if settings.openai_api_key else "NOT_CONFIGURED"),
+    }
+    return JSONResponse({"status": "ready" if ready_status else "not_ready", "checks": checks, "providers": providers}, status_code=200 if ready_status else 503)
 
 
 @app.get("/metrics", include_in_schema=False)

@@ -2,7 +2,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import CurrentUser
@@ -51,13 +51,26 @@ async def approve(approval_id: str, request: Request, session: Session, user: An
     item = await approval_for_tenant(session, user, approval_id, lock=True)
     if item.status != "PENDING":
         raise AppError("APPROVAL_ALREADY_RESOLVED", "Approval is no longer pending", 409)
+    claim = await session.execute(
+        update(ApprovalRequest)
+        .where(
+            ApprovalRequest.id == approval_id,
+            ApprovalRequest.organization_id == user.organization_id,
+            ApprovalRequest.status == "PENDING",
+            ApprovalRequest.execution_status == "NOT_STARTED",
+        )
+        .values(execution_status="EXECUTING")
+        .execution_options(synchronize_session=False)
+    )
+    if claim.rowcount != 1:
+        raise AppError("APPROVAL_ALREADY_EXECUTING", "Approval execution has already been claimed", 409)
+    item.execution_status = "EXECUTING"
     result = evaluate_policy(role=user.role, tool=item.tool_name, resource_organization_id=item.organization_id, actor_organization_id=user.organization_id)
     if result.decision == PolicyDecision.DENY:
         raise AppError("POLICY_DENIED", result.reason, 403)
     before: dict[str, object] = {"value": item.current_value}
     after: dict[str, object] = {"value": item.proposed_value}
     crm = CRMApplicationService(session, user.organization_id, item.request_id, item.correlation_id)
-    execution: dict[str, object]
     if item.tool_name == "update_lead_proposal":
         execution = await crm.update_lead_status(item.resource_id, item.current_value, item.proposed_value)
     elif item.tool_name == "update_opportunity_proposal":
@@ -70,13 +83,13 @@ async def approve(approval_id: str, request: Request, session: Session, user: An
     item.approved_by = user.id
     item.resolved_at = datetime.now(UTC)
     item.execution_status = "EXECUTED"
-    if execution.get("status") == "SIMULATED":
+    if execution.simulated:
         item.execution_status = "SIMULATED"
     if item.tool_proposal_id:
         proposal = await session.scalar(select(ToolProposal).where(ToolProposal.id == item.tool_proposal_id, ToolProposal.organization_id == user.organization_id).with_for_update())
         if proposal is not None:
             proposal.status = item.execution_status
-    audit = AuditEvent(id=new_id(), organization_id=user.organization_id, actor_user_id=user.id, actor_name=user.name, event="AI_ACTION_APPROVED", resource_type=item.resource_type, resource_id=item.resource_id, resource_label=item.resource_label, action=item.action_type, before=before, after=after, request_id=item.request_id, correlation_id=item.correlation_id, status="Success", metadata_json={"approvalId": item.id, "policy": result.reason, "execution": execution})
+    audit = AuditEvent(id=new_id(), organization_id=user.organization_id, actor_user_id=user.id, actor_name=user.name, event="AI_ACTION_APPROVED", resource_type=item.resource_type, resource_id=item.resource_id, resource_label=item.resource_label, action=item.action_type, before=before, after=after, request_id=item.request_id, correlation_id=item.correlation_id, status="Success", metadata_json={"approvalId": item.id, "policy": result.reason, "execution": execution.model_dump(mode="json")})
     outbox = OutboxEvent(id=new_id(), organization_id=user.organization_id, event_type="approval.executed", aggregate_type=item.resource_type, aggregate_id=item.resource_id, payload={"approvalId": item.id, "requestId": item.request_id, "correlationId": item.correlation_id}, status="PENDING")
     session.add_all([audit, outbox])
     await session.commit()

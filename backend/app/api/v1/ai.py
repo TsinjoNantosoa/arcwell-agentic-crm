@@ -15,6 +15,7 @@ from app.models.entities import Account, AccountIntelligence, Activity, AIReques
 from app.observability import AI_DURATION, AI_REQUESTS
 from app.rag.vector_store import vector_store
 from app.schemas.common import AssistantInput
+from app.services.model_pricing import ModelPricingRegistry
 from app.services.rbac import require_permission
 from app.services.scoring import calculate_lead_score
 
@@ -85,7 +86,9 @@ async def assistant(payload: AssistantInput, request: Request, session: Session,
     started = perf_counter()
     content = await provider.answer_grounded(payload.message, [item.excerpt for item in chunks])
     latency = int((perf_counter() - started) * 1000)
-    session.add(AIRequest(id=new_id(), organization_id=user.organization_id, user_id=user.id, request_id=request.state.request_id, correlation_id=request.state.correlation_id, feature="rag_assistant", provider=provider.name, model=provider.model, status="SUCCESS", input_tokens=max(1, sum(len(item.excerpt) for item in chunks) // 4), output_tokens=max(1, len(content) // 4), latency_ms=latency, estimated_cost=0.0, structured_output_valid=True))
+    input_tokens = max(1, sum(len(item.excerpt) for item in chunks) // 4)
+    output_tokens = max(1, len(content) // 4)
+    session.add(AIRequest(id=new_id(), organization_id=user.organization_id, user_id=user.id, request_id=request.state.request_id, correlation_id=request.state.correlation_id, feature="rag_assistant", provider=provider.name, model=provider.model, status="SUCCESS", input_tokens=input_tokens, output_tokens=output_tokens, latency_ms=latency, estimated_cost=ModelPricingRegistry.estimate(provider=provider.name, input_tokens=input_tokens, output_tokens=output_tokens), structured_output_valid=True))
     await session.commit()
     return {"content": content, "blocked": False, "sources": [{"document": item.document, "page": item.page, "excerpt": item.excerpt} for item in chunks], "requestId": request.state.request_id, "correlationId": request.state.correlation_id}
 

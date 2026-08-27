@@ -505,9 +505,23 @@ class SyncRun(Base, IdMixin, TenantMixin):
     status: Mapped[str] = mapped_column(String(30), index=True)
     records_read: Mapped[int] = mapped_column(Integer, default=0)
     records_written: Mapped[int] = mapped_column(Integer, default=0)
+    records_created: Mapped[int] = mapped_column(Integer, default=0)
+    records_updated: Mapped[int] = mapped_column(Integer, default=0)
+    records_skipped: Mapped[int] = mapped_column(Integer, default=0)
     records_failed: Mapped[int] = mapped_column(Integer, default=0)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    duration_ms: Mapped[int] = mapped_column(Integer, default=0)
     request_id: Mapped[str] = mapped_column(String(80), index=True)
     correlation_id: Mapped[str] = mapped_column(String(80), index=True)
     error: Mapped[str | None] = mapped_column(Text)
+
+
+class ExternalCRMMapping(Base, IdMixin, TimestampMixin, TenantMixin):
+    __tablename__ = "external_crm_mappings"
+    provider: Mapped[str] = mapped_column(String(50))
+    resource_type: Mapped[str] = mapped_column(String(80))
+    external_id: Mapped[str] = mapped_column(String(160))
+    local_id: Mapped[str] = mapped_column(String(64), index=True)
+    payload_checksum: Mapped[str] = mapped_column(String(64))
+    __table_args__ = (UniqueConstraint("organization_id", "provider", "resource_type", "external_id"),)

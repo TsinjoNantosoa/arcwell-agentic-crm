@@ -71,7 +71,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       .then(([nextApprovals, nextTasks, nextDocuments, nextAudit]) => {
         setApprovals(nextApprovals);
         setTasks(nextTasks);
-        setDocuments(nextDocuments);
+        setDocuments((current) => {
+          const optimistic = current.filter(
+            (document) => document.createdAt === "Just now",
+          );
+          return [
+            ...optimistic,
+            ...nextDocuments.filter(
+              (document) =>
+                !optimistic.some((item) => item.id === document.id),
+            ),
+          ];
+        });
         setAudit(nextAudit);
       })
       .catch(() => undefined);

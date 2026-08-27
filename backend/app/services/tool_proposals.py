@@ -33,9 +33,13 @@ async def register_tool_proposal(
         correlation_id=correlation_id, agent=agent, tool_name=tool_name, arguments=arguments,
         risk_level=risk_level, reason=reason, confidence=confidence,
         policy_decision=policy.decision.value,
-        status="DENIED" if policy.decision == PolicyDecision.DENY else "PROPOSED",
+        status="BLOCKED" if policy.decision == PolicyDecision.DENY else "PROPOSED",
     )
     session.add(proposal)
+    # ApprovalRequest references the proposal by id, but the models deliberately
+    # do not expose an ORM relationship. Persist the parent first so PostgreSQL
+    # can enforce the foreign key deterministically within the transaction.
+    await session.flush([proposal])
     approval: ApprovalRequest | None = None
     if policy.decision == PolicyDecision.REQUIRE_APPROVAL:
         approval = ApprovalRequest(
@@ -55,7 +59,7 @@ async def register_tool_proposal(
         resource_label=resource_label, action=tool_name, before=None,
         after={"decision": policy.decision.value, "proposalId": proposal.id},
         request_id=request_id, correlation_id=correlation_id,
-        status="Denied" if policy.decision == PolicyDecision.DENY else "Success",
+        status="Blocked" if policy.decision == PolicyDecision.DENY else "Success",
         metadata_json={"checks": policy.checks, "arguments": arguments},
     ))
     await session.flush()

@@ -7,6 +7,7 @@ from openai import AsyncOpenAI
 
 from app.core.config import get_settings
 from app.observability import AI_REQUESTS, AI_TOKENS
+from app.services.model_pricing import ModelPricingRegistry
 
 
 @dataclass(frozen=True)
@@ -59,7 +60,7 @@ class OpenAIEmbeddingProvider:
         tokens = response.usage.total_tokens
         AI_REQUESTS.labels("embedding", self.name, "success").inc()
         AI_TOKENS.labels("input").inc(tokens)
-        return EmbeddingBatch(vectors=vectors, input_tokens=tokens, estimated_cost=tokens * 0.00000002)
+        return EmbeddingBatch(vectors=vectors, input_tokens=tokens, estimated_cost=ModelPricingRegistry.estimate(provider=self.name, input_tokens=tokens, embedding=True))
 
 
 def get_embedding_provider() -> EmbeddingProvider:

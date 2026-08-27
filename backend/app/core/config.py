@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+asyncpg://arcwell:arcwell@localhost:5432/arcwell"
     redis_url: str = "redis://localhost:6379/0"
     qdrant_url: str = "http://localhost:6333"
+    qdrant_timeout_seconds: float = Field(default=30.0, ge=1.0, le=120.0)
     vector_store_provider: str = "database"
     embedding_provider: str = "mock"
     jwt_secret_key: str = "development-only-change-me-32-characters"
@@ -26,6 +27,9 @@ class Settings(BaseSettings):
     openai_api_key: str | None = None
     openai_model: str = "gpt-5-mini"
     openai_embedding_model: str = "text-embedding-3-small"
+    openai_input_cost_per_million: float = 0.25
+    openai_output_cost_per_million: float = 2.0
+    openai_embedding_cost_per_million: float = 0.02
     crm_provider: str = "local"
     telephony_provider: str = "mock"
     email_provider: str = "mock"
@@ -41,6 +45,7 @@ class Settings(BaseSettings):
     twilio_account_sid: str | None = None
     twilio_auth_token: str | None = None
     provider_timeout_seconds: float = 15.0
+    telephony_allowed_recording_hosts: str = "api.twilio.com,recordings.twilio.com,media.plivo.com"
     max_automation_attempts: int = Field(default=4, ge=1, le=10)
     webhook_secret: str = "demo-webhook-secret"
     document_storage_path: str = "storage/documents"
@@ -54,6 +59,10 @@ class Settings(BaseSettings):
     @property
     def trusted_host_list(self) -> list[str]:
         return [value.strip() for value in self.trusted_hosts.split(",") if value.strip()]
+
+    @property
+    def telephony_recording_host_list(self) -> list[str]:
+        return [value.strip().lower() for value in self.telephony_allowed_recording_hosts.split(",") if value.strip()]
 
     @model_validator(mode="after")
     def validate_providers(self) -> "Settings":

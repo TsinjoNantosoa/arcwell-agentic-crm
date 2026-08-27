@@ -2,7 +2,7 @@ FROM python:3.12-slim AS builder
 WORKDIR /build
 COPY pyproject.toml .
 COPY app ./app
-RUN pip install --no-cache-dir --prefix=/install .
+RUN --mount=type=cache,target=/root/.cache/pip pip install --prefix=/install .
 
 FROM python:3.12-slim
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PATH=/home/arcwell/.local/bin:$PATH
