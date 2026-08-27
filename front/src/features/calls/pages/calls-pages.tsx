@@ -29,7 +29,11 @@ import {
   Score,
   SearchInput,
 } from "../../../components/ui";
-import { useCall, useCalls } from "../../../hooks/use-data";
+import {
+  useCall,
+  useCalls,
+  useSubmitCallProposals,
+} from "../../../hooks/use-data";
 
 const formatDuration = (seconds: number) =>
   `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
@@ -191,6 +195,7 @@ export function CallDetailPage() {
   const [playing, setPlaying] = useState(false);
   const [transcriptQuery, setTranscriptQuery] = useState("");
   const [submitted, setSubmitted] = useState(false);
+  const submitProposals = useSubmitCallProposals();
   const transcript = useMemo(
     () =>
       call?.transcript.filter((segment) =>
@@ -395,10 +400,17 @@ export function CallDetailPage() {
                 </span>
               </div>
               <Button
-                disabled={submitted}
+                disabled={submitted || submitProposals.isPending}
+                loading={submitProposals.isPending}
                 onClick={() => {
-                  setSubmitted(true);
-                  toast.success("4 CRM proposals submitted to Approval Center");
+                  if (!callId) return;
+                  submitProposals.mutate(callId, {
+                    onSuccess: (approvals) => {
+                      setSubmitted(true);
+                      toast.success(`${approvals.length} CRM proposals submitted to Approval Center`);
+                    },
+                    onError: () => toast.error("Unable to submit CRM proposals"),
+                  });
                 }}
               >
                 {submitted ? <Check /> : <ShieldCheck />}

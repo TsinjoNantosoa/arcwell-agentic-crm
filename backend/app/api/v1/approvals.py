@@ -1,0 +1,107 @@
+from datetime import UTC, date, datetime, timedelta
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Request
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.dependencies import CurrentUser
+from app.core.exceptions import AppError, NotFoundError
+from app.db.base import new_id
+from app.db.session import get_session
+from app.models.entities import ApprovalRequest, AuditEvent, Lead, OutboxEvent, Task
+from app.schemas.common import RejectInput
+from app.services.policy import PolicyDecision, evaluate_policy
+from app.services.rbac import require_permission
+
+router = APIRouter(tags=["Approvals"])
+Session = Annotated[AsyncSession, Depends(get_session)]
+
+
+def approval_json(item: ApprovalRequest) -> dict[str, object]:
+    return {"id": item.id, "actionType": item.action_type, "resource": item.resource_label, "requestedBy": item.requested_by, "requestedAt": item.requested_at.isoformat(), "currentValue": item.current_value, "proposedValue": item.proposed_value, "reason": item.reason, "confidence": round(item.confidence * 100) if item.confidence <= 1 else round(item.confidence), "status": item.status, "tool": item.tool_name, "agent": item.requested_by, "riskLevel": item.risk_level, "requestId": item.request_id, "correlationId": item.correlation_id, "policyChecks": item.policy_checks, "evidence": item.evidence, "toolArguments": item.tool_arguments, "rejectionReason": item.rejection_reason}
+
+
+async def approval_for_tenant(session: AsyncSession, user: CurrentUser, approval_id: str, lock: bool = False) -> ApprovalRequest:
+    query = select(ApprovalRequest).where(ApprovalRequest.id == approval_id, ApprovalRequest.organization_id == user.organization_id)
+    if lock:
+        query = query.with_for_update()
+    item = await session.scalar(query)
+    if item is None:
+        raise NotFoundError("APPROVAL_NOT_FOUND", "Approval request not found")
+    return item
+
+
+@router.get("/approvals")
+async def approvals(session: Session, user: Annotated[CurrentUser, Depends(require_permission("approval.read"))], status: str | None = None) -> list[dict[str, object]]:
+    query = select(ApprovalRequest).where(ApprovalRequest.organization_id == user.organization_id)
+    if status:
+        query = query.where(ApprovalRequest.status == status)
+    return [approval_json(item) for item in (await session.scalars(query.order_by(ApprovalRequest.requested_at.desc()))).all()]
+
+
+@router.get("/approvals/{approval_id}")
+async def approval_detail(approval_id: str, session: Session, user: Annotated[CurrentUser, Depends(require_permission("approval.read"))]) -> dict[str, object]:
+    return approval_json(await approval_for_tenant(session, user, approval_id))
+
+
+@router.post("/approvals/{approval_id}/approve")
+async def approve(approval_id: str, request: Request, session: Session, user: Annotated[CurrentUser, Depends(require_permission("approval.approve"))]) -> dict[str, object]:
+    item = await approval_for_tenant(session, user, approval_id, lock=True)
+    if item.status != "PENDING":
+        raise AppError("APPROVAL_ALREADY_RESOLVED", "Approval is no longer pending", 409)
+    result = evaluate_policy(role=user.role, tool=item.tool_name, resource_organization_id=item.organization_id, actor_organization_id=user.organization_id)
+    if result.decision == PolicyDecision.DENY:
+        raise AppError("POLICY_DENIED", result.reason, 403)
+    before: dict[str, object] = {"value": item.current_value}
+    after: dict[str, object] = {"value": item.proposed_value}
+    if item.tool_name == "update_lead_proposal":
+        lead = await session.scalar(select(Lead).where(Lead.id == item.resource_id, Lead.organization_id == user.organization_id).with_for_update())
+        if lead is None:
+            raise NotFoundError("LEAD_NOT_FOUND", "Lead not found")
+        if lead.status != item.current_value:
+            raise AppError("RESOURCE_CHANGED", "Lead status changed after proposal creation", 409)
+        lead.status = item.proposed_value
+    elif item.tool_name == "create_task_proposal":
+        lead = await session.scalar(select(Lead).where(Lead.id == item.resource_id, Lead.organization_id == user.organization_id))
+        if lead is None:
+            raise NotFoundError("LEAD_NOT_FOUND", "Lead not found")
+        session.add(
+            Task(
+                id=new_id(),
+                organization_id=user.organization_id,
+                account_id=lead.account_id,
+                lead_id=lead.id,
+                title=item.proposed_value,
+                description="Approved AI proposal",
+                priority="HIGH",
+                owner_id=lead.owner_id,
+                due_date=date.today() + timedelta(days=1),
+                status="OPEN",
+                category="AI follow-up",
+            )
+        )
+    item.status = "APPROVED"
+    item.approved_by = user.id
+    item.resolved_at = datetime.now(UTC)
+    item.execution_status = "EXECUTED"
+    audit = AuditEvent(id=new_id(), organization_id=user.organization_id, actor_user_id=user.id, actor_name=user.name, event="AI_ACTION_APPROVED", resource_type=item.resource_type, resource_id=item.resource_id, resource_label=item.resource_label, action=item.action_type, before=before, after=after, request_id=item.request_id, correlation_id=item.correlation_id, status="Success", metadata_json={"approvalId": item.id, "policy": result.reason})
+    outbox = OutboxEvent(id=new_id(), organization_id=user.organization_id, event_type="approval.executed", aggregate_type=item.resource_type, aggregate_id=item.resource_id, payload={"approvalId": item.id, "requestId": item.request_id, "correlationId": item.correlation_id}, status="PENDING")
+    session.add_all([audit, outbox])
+    await session.commit()
+    return approval_json(item)
+
+
+@router.post("/approvals/{approval_id}/reject")
+async def reject(approval_id: str, payload: RejectInput, session: Session, user: Annotated[CurrentUser, Depends(require_permission("approval.approve"))]) -> dict[str, object]:
+    item = await approval_for_tenant(session, user, approval_id, lock=True)
+    if item.status != "PENDING":
+        raise AppError("APPROVAL_ALREADY_RESOLVED", "Approval is no longer pending", 409)
+    item.status = "REJECTED"
+    item.rejection_reason = payload.reason
+    item.approved_by = user.id
+    item.resolved_at = datetime.now(UTC)
+    item.execution_status = "NOT_STARTED"
+    session.add(AuditEvent(id=new_id(), organization_id=user.organization_id, actor_user_id=user.id, actor_name=user.name, event="AI_ACTION_REJECTED", resource_type=item.resource_type, resource_id=item.resource_id, resource_label=item.resource_label, action=item.action_type, before={"status": "PENDING"}, after={"status": "REJECTED", "reason": payload.reason}, request_id=item.request_id, correlation_id=item.correlation_id, status="Success", metadata_json={"approvalId": item.id}))
+    await session.commit()
+    return approval_json(item)

@@ -35,7 +35,7 @@ export function LoginPage() {
   } = useForm<LoginForm>({
     resolver: zodResolver(loginSchema),
     defaultValues: {
-      email: "sarah@arcwell.ai",
+      email: "manager@arcwell.demo",
       password: "demo123",
       remember: true,
     },
@@ -44,7 +44,7 @@ export function LoginPage() {
   const submit = async (data: LoginForm) => {
     try {
       setServerError("");
-      await login(data.email);
+      await login(data.email, data.password);
       navigate("/dashboard");
     } catch {
       setServerError("Unable to sign in. Please try again.");

@@ -15,10 +15,11 @@ import type {
 } from "../types";
 import { dataProvider } from "../services/data-provider";
 import { authApi } from "../services/auth.api";
+import { USE_MOCK_API } from "../services/api-client";
 
 interface AppContextValue {
   user: User | null;
-  login: (email: string) => Promise<void>;
+  login: (email: string, password: string) => Promise<void>;
   logout: () => void;
   setRole: (role: Role) => void;
   approvals: Approval[];
@@ -60,25 +61,30 @@ export function AppProvider({ children }: { children: ReactNode }) {
     localStorage.setItem("arcwell_theme", theme);
   }, [theme]);
   useEffect(() => {
+    if (!user) return;
     void Promise.all([
       dataProvider.getApprovals(),
       dataProvider.getTasks(),
       dataProvider.getKnowledgeDocuments(),
       dataProvider.getAuditEvents(),
-    ]).then(([nextApprovals, nextTasks, nextDocuments, nextAudit]) => {
-      setApprovals(nextApprovals);
-      setTasks(nextTasks);
-      setDocuments(nextDocuments);
-      setAudit(nextAudit);
-    });
-  }, []);
-  const login = async (email: string) => {
-    const nextUser = await authApi.login(email);
+    ])
+      .then(([nextApprovals, nextTasks, nextDocuments, nextAudit]) => {
+        setApprovals(nextApprovals);
+        setTasks(nextTasks);
+        setDocuments(nextDocuments);
+        setAudit(nextAudit);
+      })
+      .catch(() => undefined);
+  }, [user]);
+  const login = async (email: string, password: string) => {
+    const nextUser = await authApi.login(email, password);
     setUser(nextUser);
     localStorage.setItem(storageKey, JSON.stringify(nextUser));
-    sessionStorage.setItem("arcwell_access_token", "mock_access_token");
+    if (USE_MOCK_API)
+      sessionStorage.setItem("arcwell_access_token", "mock_access_token");
   };
   const logout = () => {
+    void authApi.logout();
     setUser(null);
     localStorage.removeItem(storageKey);
     sessionStorage.removeItem("arcwell_access_token");
