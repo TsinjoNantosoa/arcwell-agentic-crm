@@ -4,7 +4,7 @@ from typing import Any, TypedDict, cast
 from sqlalchemy import select
 
 from app.db.base import new_id
-from app.models.entities import Account, AccountIntelligence, Activity, AIRequest, AuditEvent, Contact, Lead, Opportunity, Task
+from app.models.entities import Account, AccountIntelligence, Activity, AIRequest, ApprovalRequest, AuditEvent, Contact, Lead, Opportunity, Task
 from app.rag.vector_store import vector_store
 from app.services.model_pricing import ModelPricingRegistry
 from app.services.tool_proposals import register_tool_proposal
@@ -51,7 +51,14 @@ def _build_context(state: AccountGraphState) -> AccountGraphState:
     contacts = state.get("contacts", [])
     activities = state.get("activities", [])
     opportunities = state.get("opportunities", [])
-    return {"context": f"Account={account}; Contacts={contacts[:3]}; Activities={activities[:8]}; Opportunities={opportunities[:5]}"}
+    lines = [f"Account: {account.get('name', 'Unknown')} ({account.get('industry', 'industry not recorded')})."]
+    if contacts:
+        lines.append("Contacts: " + "; ".join(f"{item.get('name')}, {item.get('jobTitle')}" for item in contacts[:3]) + ".")
+    if opportunities:
+        lines.append("Opportunities: " + "; ".join(f"{item.get('name')}, stage {item.get('stage')}, amount {item.get('amount')}" for item in opportunities[:5]) + ".")
+    if activities:
+        lines.append("Recent activity: " + "; ".join(f"{item.get('title')} - {str(item.get('description', '')).rstrip('.')}" for item in activities[:8]) + ".")
+    return {"context": "\n".join(lines)}
 
 
 def _safety(state: AccountGraphState) -> AccountGraphState:
@@ -128,8 +135,13 @@ async def execute_account_intelligence_graph(*, session: Any, user: Any, account
         input_tokens = max(1, len(state["context"]) // 4)
         output_tokens = max(1, (len(state["summary"]) + len(draft["body"])) // 4)
         session.add_all([item, AIRequest(id=new_id(), organization_id=user.organization_id, user_id=user.id, request_id=request_id, correlation_id=correlation_id, feature="account_analyze", provider=provider.name, model=provider.model, status="SUCCESS", input_tokens=input_tokens, output_tokens=output_tokens, latency_ms=latency, estimated_cost=ModelPricingRegistry.estimate(provider=provider.name, input_tokens=input_tokens, output_tokens=output_tokens), structured_output_valid=True), AuditEvent(id=new_id(), organization_id=user.organization_id, actor_user_id=user.id, actor_name=user.name, event="ACCOUNT_INTELLIGENCE_GENERATED", resource_type="Account", resource_id=str(account["id"]), resource_label=str(account["name"]), action="LangGraph analysis", before=None, after={"recommendation": recommendation["action"]}, request_id=request_id, correlation_id=correlation_id, status="Success", metadata_json={"provider": provider.name, "model": provider.model, "graph": "account-intelligence-v3"})])
+        lead_labels = {str(value["id"]): f"{value['name']} · {account['name']}" for value in state.get("leads", [])}
         for action in state.get("proposed_actions", []):
-            await register_tool_proposal(session, organization_id=user.organization_id, user_id=user.id, user_name=user.name, role=user.role, request_id=request_id, correlation_id=correlation_id, account_id=str(account["id"]), resource_type=str(action["resource_type"]), resource_id=str(action["resource_id"]), resource_label=str(action["resource_id"]), agent="Account Intelligence Agent", tool_name=str(action["tool_name"]), arguments=cast(dict[str, object], action["arguments"]), current_value=str(action["current_value"]), proposed_value=str(action["proposed_value"]), reason=str(action["reason"]), evidence=evidence, confidence=float(cast(float, action["confidence"])), risk_level=str(action["risk_level"]))
+            # Re-running this agent must not queue the same pending decision twice.
+            duplicate = await session.scalar(select(ApprovalRequest.id).where(ApprovalRequest.organization_id == user.organization_id, ApprovalRequest.requested_by == "Account Intelligence Agent", ApprovalRequest.resource_type == str(action["resource_type"]), ApprovalRequest.resource_id == str(action["resource_id"]), ApprovalRequest.tool_name == str(action["tool_name"]), ApprovalRequest.proposed_value == str(action["proposed_value"]), ApprovalRequest.status == "PENDING").limit(1))
+            if duplicate is not None:
+                continue
+            await register_tool_proposal(session, organization_id=user.organization_id, user_id=user.id, user_name=user.name, role=user.role, request_id=request_id, correlation_id=correlation_id, account_id=str(account["id"]), resource_type=str(action["resource_type"]), resource_id=str(action["resource_id"]), resource_label=lead_labels.get(str(action["resource_id"]), str(action["resource_id"])), agent="Account Intelligence Agent", tool_name=str(action["tool_name"]), arguments=cast(dict[str, object], action["arguments"]), current_value=str(action["current_value"]), proposed_value=str(action["proposed_value"]), reason=str(action["reason"]), evidence=evidence, confidence=float(cast(float, action["confidence"])), risk_level=str(action["risk_level"]))
         await session.commit()
         return {"persisted_item": item}  # type: ignore[typeddict-unknown-key]
 

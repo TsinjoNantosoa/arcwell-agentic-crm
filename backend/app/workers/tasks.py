@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from celery.utils.log import get_task_logger
 from sqlalchemy import or_, select
 
-from app.db.session import SessionFactory
+from app.db.session import SessionFactory, engine
 from app.models.entities import AutomationNodeRun, AutomationRun, OutboxEvent, WebhookEvent
 from app.observability import BACKGROUND_JOBS
 from app.rag.pipeline import ingest_knowledge_document_safely
@@ -15,8 +15,16 @@ from app.workers.celery_app import celery_app
 logger = get_task_logger(__name__)
 
 
-def run_async(coro):  # type: ignore[no-untyped-def]
-    return asyncio.run(coro)
+def run_async(coro) -> None:  # type: ignore[no-untyped-def]
+    async def execute_and_release() -> None:
+        try:
+            await coro
+        finally:
+            # Every task runs in its own event loop, while pooled connections stay
+            # bound to the loop that opened them. Release them before it closes.
+            await engine.dispose()
+
+    asyncio.run(execute_and_release())
 
 
 @celery_app.task(bind=True, autoretry_for=(OSError,), retry_backoff=True, retry_jitter=True, max_retries=4)

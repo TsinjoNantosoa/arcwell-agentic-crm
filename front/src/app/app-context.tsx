@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
   useContext,
@@ -27,11 +28,12 @@ interface AppContextValue {
     id: string,
     status: "APPROVED" | "REJECTED",
     reason?: string,
-  ) => void;
+  ) => Promise<void>;
   appTasks: Task[];
   toggleTask: (id: string) => void;
   appDocuments: KnowledgeDocument[];
-  addDocument: (file: File) => void;
+  refreshApprovals: () => Promise<void>;
+  addDocument: (file: File) => Promise<void>;
   removeDocument: (id: string) => void;
   reindexDocument: (id: string) => void;
   appAudit: AuditEvent[];
@@ -41,8 +43,11 @@ interface AppContextValue {
 
 const AppContext = createContext<AppContextValue | null>(null);
 const storageKey = "arcwell_user";
+const INDEXING_POLL_INTERVAL_MS = 2_000;
+const INDEXING_POLL_ATTEMPTS = 60;
 
 export function AppProvider({ children }: { children: ReactNode }) {
+  const queryClient = useQueryClient();
   const [user, setUser] = useState<User | null>(() => {
     const stored = localStorage.getItem(storageKey);
     return stored ? (JSON.parse(stored) as User) : null;
@@ -78,8 +83,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           return [
             ...optimistic,
             ...nextDocuments.filter(
-              (document) =>
-                !optimistic.some((item) => item.id === document.id),
+              (document) => !optimistic.some((item) => item.id === document.id),
             ),
           ];
         });
@@ -107,35 +111,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
       localStorage.setItem(storageKey, JSON.stringify(next));
       return next;
     });
-  const resolveApproval = (
+  const resolveApproval = async (
     id: string,
     status: "APPROVED" | "REJECTED",
     reason?: string,
   ) => {
-    const approval = approvals.find((item) => item.id === id);
+    const resolved = await dataProvider.resolveApproval(id, status, reason);
     setApprovals((items) =>
-      items.map((item) =>
-        item.id === id ? { ...item, status, rejectionReason: reason } : item,
-      ),
+      items.map((item) => (item.id === id ? resolved : item)),
     );
-    void dataProvider.resolveApproval(id, status, reason);
-    if (approval)
-      setAudit((items) => [
-        {
-          id: `aud-${Date.now()}`,
-          timestamp: "Just now",
-          user: user?.name ?? "Current user",
-          event: `AI_ACTION_${status}`,
-          resource: approval.resource,
-          action: approval.actionType,
-          requestId: `req_${Date.now()}`,
-          status: "Success",
-          before: { value: approval.currentValue },
-          after: { value: approval.proposedValue },
-        },
-        ...items,
-      ]);
+    // The decision may have changed CRM records, so drop every cached read.
+    void queryClient.invalidateQueries();
+    void dataProvider
+      .getAuditEvents()
+      .then(setAudit)
+      .catch(() => undefined);
   };
+  const refreshApprovals = async () =>
+    setApprovals(await dataProvider.getApprovals());
   const toggleTask = (id: string) =>
     setTasks((items) =>
       items.map((item) =>
@@ -147,21 +140,46 @@ export function AppProvider({ children }: { children: ReactNode }) {
           : item,
       ),
     );
-  const addDocument = (file: File) =>
-    setDocuments((items) => [
-      {
-        id: `doc-${Date.now()}`,
-        filename: file.name,
-        type: file.name.split(".").pop()?.toUpperCase() ?? "FILE",
-        size: `${(file.size / 1024 / 1024).toFixed(1)} MB`,
-        status: "Processing",
-        chunks: 0,
-        uploadedBy: user?.name ?? "Current user",
-        createdAt: "Just now",
-        access: "Sales",
-      },
-      ...items,
-    ]);
+  const trackIndexing = async (id: string) => {
+    for (let attempt = 0; attempt < INDEXING_POLL_ATTEMPTS; attempt += 1) {
+      await new Promise((resolve) =>
+        setTimeout(resolve, INDEXING_POLL_INTERVAL_MS),
+      );
+      const documents = await dataProvider.getKnowledgeDocuments();
+      const current = documents.find((item) => item.id === id);
+      if (!current) return;
+      if (current.status !== "Processing") {
+        setDocuments((items) =>
+          items.map((item) => (item.id === id ? current : item)),
+        );
+        return;
+      }
+    }
+  };
+  const addDocument = async (file: File) => {
+    const pending: KnowledgeDocument = {
+      id: `doc-${Date.now()}`,
+      filename: file.name,
+      type: file.name.split(".").pop()?.toUpperCase() ?? "FILE",
+      size: `${(file.size / 1024 / 1024).toFixed(1)} MB`,
+      status: "Processing",
+      chunks: 0,
+      uploadedBy: user?.name ?? "Current user",
+      createdAt: "Just now",
+      access: "Sales",
+    };
+    setDocuments((items) => [pending, ...items]);
+    try {
+      const created = await dataProvider.uploadDocument(file);
+      setDocuments((items) =>
+        items.map((item) => (item.id === pending.id ? created : item)),
+      );
+      if (!USE_MOCK_API) void trackIndexing(created.id).catch(() => undefined);
+    } catch (error) {
+      setDocuments((items) => items.filter((item) => item.id !== pending.id));
+      throw error;
+    }
+  };
   const removeDocument = (id: string) =>
     setDocuments((items) => items.filter((item) => item.id !== id));
   const reindexDocument = (id: string) =>
@@ -177,6 +195,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setRole,
     approvals,
     resolveApproval,
+    refreshApprovals,
     appTasks,
     toggleTask,
     appDocuments,

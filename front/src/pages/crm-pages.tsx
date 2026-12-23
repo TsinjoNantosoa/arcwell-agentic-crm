@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams } from "react-router-dom";
@@ -908,6 +909,8 @@ export function AccountsPage() {
 }
 
 export function AccountDetailPage() {
+  const queryClient = useQueryClient();
+  const { refreshApprovals } = useApp();
   const { accountId } = useParams();
   const navigate = useNavigate();
   const accountQuery = useAccount(accountId);
@@ -934,19 +937,20 @@ export function AccountDetailPage() {
       setBody(intelligence.emailBody);
     }
   }, [intelligence]);
-  const fakeLoad = async (
-    kind: "summary" | "recommendation" | "email",
-    setter: (v: boolean) => void,
-    finish?: () => void,
-  ) => {
+  const runAnalysis = async (setter: (v: boolean) => void) => {
     if (!accountId) return;
     setter(true);
     try {
-      if (kind === "summary") await aiApi.summary(accountId);
-      else if (kind === "recommendation") await aiApi.recommendation(accountId);
-      else await aiApi.draftEmail(accountId);
-      finish?.();
+      const result = await aiApi.analyze(accountId);
+      queryClient.setQueryData(["account-intelligence", accountId], result);
+      setSummaryReady(true);
       toast.success("AI result generated from current CRM context");
+      // The analysis can register a new proposal that needs a decision.
+      await refreshApprovals().catch(() => undefined);
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "The analysis failed.",
+      );
     } finally {
       setter(false);
     }
@@ -1065,11 +1069,7 @@ export function AccountDetailPage() {
               variant="outline"
               size="sm"
               loading={summaryLoading}
-              onClick={() =>
-                void fakeLoad("summary", setSummaryLoading, () =>
-                  setSummaryReady(true),
-                )
-              }
+              onClick={() => void runAnalysis(setSummaryLoading)}
             >
               <Sparkles />
               Generate summary
@@ -1119,7 +1119,7 @@ export function AccountDetailPage() {
           <Confidence value={intelligence.confidence} />
           <Button
             loading={recommendLoading}
-            onClick={() => void fakeLoad("recommendation", setRecommendLoading)}
+            onClick={() => void runAnalysis(setRecommendLoading)}
           >
             <Sparkles />
             Regenerate recommendation
@@ -1140,7 +1140,7 @@ export function AccountDetailPage() {
                 variant="outline"
                 size="sm"
                 loading={emailLoading}
-                onClick={() => void fakeLoad("email", setEmailLoading)}
+                onClick={() => void runAnalysis(setEmailLoading)}
               >
                 <Sparkles />
                 Regenerate

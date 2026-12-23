@@ -24,6 +24,7 @@ export interface DataProvider {
   getAccounts(): Promise<Account[]>;
   getAccount(id: string): Promise<Account | null>;
   getAccountIntelligence(id: string): Promise<AccountIntelligence | null>;
+  analyzeAccount(id: string): Promise<AccountIntelligence | null>;
   getActivities(accountId?: string): Promise<Activity[]>;
   getOpportunities(accountId?: string): Promise<Opportunity[]>;
   getTasks(accountId?: string): Promise<Task[]>;
@@ -106,6 +107,9 @@ const mockProvider: DataProvider = {
         null,
     );
   },
+  analyzeAccount(id) {
+    return this.getAccountIntelligence(id);
+  },
   async getActivities() {
     await wait(180);
     return structuredClone(mockSnapshot.activities);
@@ -173,7 +177,18 @@ const mockProvider: DataProvider = {
   },
   async syncIntegration(id) {
     await wait(400);
-    return { id: `sync-${crypto.randomUUID()}`, status: "SUCCESS", recordsRead: 0, recordsCreated: 0, recordsUpdated: 0, recordsSkipped: 0, recordsFailed: 0, durationMs: 0, requestId: `req_${id}`, correlationId: `corr_${id}` };
+    return {
+      id: `sync-${crypto.randomUUID()}`,
+      status: "SUCCESS",
+      recordsRead: 0,
+      recordsCreated: 0,
+      recordsUpdated: 0,
+      recordsSkipped: 0,
+      recordsFailed: 0,
+      durationMs: 0,
+      requestId: `req_${id}`,
+      correlationId: `corr_${id}`,
+    };
   },
   async getCalls() {
     await wait();
@@ -187,7 +202,9 @@ const mockProvider: DataProvider = {
   },
   async submitCallProposals() {
     await wait(520);
-    return structuredClone(approvalState.filter((item) => item.status === "PENDING"));
+    return structuredClone(
+      approvalState.filter((item) => item.status === "PENDING"),
+    );
   },
   async getCoaching() {
     await wait();
@@ -286,6 +303,8 @@ const realProvider: DataProvider = {
   getAccount: (id) => apiClient.request(`/accounts/${id}`),
   getAccountIntelligence: (id) =>
     apiClient.request(`/ai/accounts/${id}/context`),
+  analyzeAccount: (id) =>
+    apiClient.request(`/ai/accounts/${id}/analyze`, { method: "POST" }),
   getActivities: (id) =>
     apiClient.request(id ? `/accounts/${id}/activities` : "/activities"),
   getOpportunities: (id) =>
@@ -296,13 +315,16 @@ const realProvider: DataProvider = {
     apiClient.request(id ? `/tasks?account_id=${id}` : "/tasks"),
   getApprovals: () => apiClient.request("/approvals"),
   resolveApproval: (id, status, reason) =>
-    apiClient.request(`/approvals/${id}/${status.toLowerCase()}`, {
-      method: "POST",
-      body: JSON.stringify({ reason }),
-    }),
+    status === "APPROVED"
+      ? apiClient.request(`/approvals/${id}/approve`, { method: "POST" })
+      : apiClient.request(`/approvals/${id}/reject`, {
+          method: "POST",
+          body: JSON.stringify({ reason }),
+        }),
   getIntegrations: () => apiClient.request("/integrations"),
   getIntegration: (id) => apiClient.request(`/integrations/${id}`),
-  syncIntegration: (id) => apiClient.request(`/integrations/${id}/sync`, { method: "POST" }),
+  syncIntegration: (id) =>
+    apiClient.request(`/integrations/${id}/sync`, { method: "POST" }),
   getCalls: () => apiClient.request("/calls"),
   getCall: (id) => apiClient.request(`/calls/${id}`),
   submitCallProposals: (id) =>

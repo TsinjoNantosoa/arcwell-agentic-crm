@@ -3,19 +3,10 @@ import { apiClient, USE_MOCK_API } from "./api-client";
 export const aiApi = {
   context: (accountId: string) =>
     dataProvider.getAccountIntelligence(accountId),
-  summary: async (accountId: string) => {
-    const value = await dataProvider.getAccountIntelligence(accountId);
+  /** Runs the account graph: fresh summary, next action, draft and proposals. */
+  analyze: async (accountId: string) => {
+    const value = await dataProvider.analyzeAccount(accountId);
     if (!value) throw new Error("Account intelligence not found");
-    return value;
-  },
-  recommendation: async (accountId: string) => {
-    const value = await dataProvider.getAccountIntelligence(accountId);
-    if (!value) throw new Error("Recommendation not found");
-    return value;
-  },
-  draftEmail: async (accountId: string) => {
-    const value = await dataProvider.getAccountIntelligence(accountId);
-    if (!value) throw new Error("Draft not found");
     return value;
   },
   async ask(text: string) {
