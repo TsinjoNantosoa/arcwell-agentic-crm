@@ -354,13 +354,13 @@ export function ApprovalsPage() {
             <div key={approval.id} onDoubleClick={() => setSelected(approval)}>
               <ApprovalCard
                 approval={approval}
-                onResolve={(status, reason) =>
-                  allowed
-                    ? resolveApproval(approval.id, status, reason)
-                    : toast.error(
-                        "Your current role cannot approve this action",
-                      )
-                }
+                onResolve={async (status, reason) => {
+                  if (!allowed)
+                    throw new Error(
+                      "Your current role cannot approve this action",
+                    );
+                  await resolveApproval(approval.id, status, reason);
+                }}
               />
             </div>
           ))}
@@ -421,7 +421,7 @@ export function KnowledgePage() {
   const filtered = appDocuments.filter((d) =>
     d.filename.toLowerCase().includes(query.toLowerCase()),
   );
-  const handleFiles = (files: FileList | null) => {
+  const handleFiles = async (files: FileList | null) => {
     const file = files?.[0];
     if (!file) return;
     const ext = file.name.split(".").pop()?.toLowerCase();
@@ -433,13 +433,21 @@ export function KnowledgePage() {
       toast.error("The file must be smaller than 20 MB.");
       return;
     }
-    addDocument(file);
     setUpload(false);
-    toast.success("Document uploaded and queued for indexing");
+    try {
+      await addDocument(file);
+      toast.success("Document uploaded and queued for indexing");
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "The document could not be uploaded.",
+      );
+    }
   };
   const drop = (e: DragEvent) => {
     e.preventDefault();
-    handleFiles(e.dataTransfer.files);
+    void handleFiles(e.dataTransfer.files);
   };
   return (
     <div className="page">
@@ -622,7 +630,7 @@ export function KnowledgePage() {
             type="file"
             hidden
             accept=".pdf,.docx,.txt,.md,.markdown"
-            onChange={(e) => handleFiles(e.target.files)}
+            onChange={(e) => void handleFiles(e.target.files)}
           />
           <span>
             <Upload />

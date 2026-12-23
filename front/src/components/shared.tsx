@@ -146,19 +146,36 @@ export function ApprovalCard({
   onResolve,
 }: {
   approval: Approval;
-  onResolve: (status: "APPROVED" | "REJECTED", reason?: string) => void;
+  onResolve: (
+    status: "APPROVED" | "REJECTED",
+    reason?: string,
+  ) => Promise<void> | void;
 }) {
   const [confirm, setConfirm] = useState<"APPROVED" | "REJECTED" | null>(null);
   const [rejectionReason, setRejectionReason] = useState("");
-  const complete = () => {
-    if (confirm) {
-      onResolve(confirm, rejectionReason || undefined);
+  const [submitting, setSubmitting] = useState(false);
+  const reason = rejectionReason.trim();
+  // The API requires a rejection reason of at least three characters.
+  const reasonMissing = confirm === "REJECTED" && reason.length < 3;
+  const complete = async () => {
+    if (!confirm || reasonMissing) return;
+    setSubmitting(true);
+    try {
+      await onResolve(confirm, confirm === "REJECTED" ? reason : undefined);
       toast.success(
         confirm === "APPROVED"
           ? "Action approved and audit event created"
           : "Action rejected",
       );
       setConfirm(null);
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "The decision could not be saved.",
+      );
+    } finally {
+      setSubmitting(false);
     }
   };
   return (
@@ -320,7 +337,9 @@ export function ApprovalCard({
             </Button>
             <Button
               variant={confirm === "REJECTED" ? "danger" : "primary"}
-              onClick={complete}
+              loading={submitting}
+              disabled={reasonMissing}
+              onClick={() => void complete()}
             >
               {confirm === "APPROVED" ? "Approve & Execute" : "Reject request"}
             </Button>
@@ -338,7 +357,7 @@ export function ApprovalCard({
         {confirm === "REJECTED" && (
           <textarea
             className="textarea"
-            placeholder="Reason for rejection"
+            placeholder="Reason for rejection (at least 3 characters)"
             value={rejectionReason}
             onChange={(event) => setRejectionReason(event.target.value)}
           />

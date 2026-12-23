@@ -24,7 +24,7 @@ Session = Annotated[AsyncSession, Depends(get_session)]
 
 
 def intelligence_json(item: AccountIntelligence) -> dict[str, object]:
-    return {"accountId": item.account_id, "primaryContactId": item.primary_contact_id, "summary": item.summary, "mainInterest": item.main_interest, "objections": item.objections, "recommendation": item.recommendation, "recommendationReason": item.recommendation_reason, "confidence": item.confidence, "emailSubject": item.email_subject, "emailBody": item.email_body, "evidence": item.evidence, "requestId": item.request_id, "correlationId": item.correlation_id}
+    return {"accountId": item.account_id, "primaryContactId": item.primary_contact_id, "summary": item.summary, "mainInterest": item.main_interest, "objections": item.objections, "recommendation": item.recommendation, "recommendationReason": item.recommendation_reason, "confidence": round(item.confidence * 100) if item.confidence <= 1 else round(item.confidence), "emailSubject": item.email_subject, "emailBody": item.email_body, "evidence": item.evidence, "requestId": item.request_id, "correlationId": item.correlation_id}
 
 
 async def load_account_context(session: AsyncSession, user: CurrentUser, account_id: str) -> tuple[Account, Contact, str]:

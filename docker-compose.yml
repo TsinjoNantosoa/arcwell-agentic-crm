@@ -62,6 +62,7 @@ services:
     image: arcwell-backend:local
     ports: ["8000:8000"]
     environment: *backend-env
+    volumes: ["documents_data:/app/storage"]
     depends_on:
       seed: {condition: service_completed_successfully}
       redis: {condition: service_healthy}
@@ -74,8 +75,9 @@ services:
 
   worker:
     image: arcwell-backend:local
-    command: ["celery", "-A", "app.workers.celery_app:celery_app", "worker", "-l", "info"]
+    command: ["celery", "-A", "app.workers.celery_app:celery_app", "worker", "-l", "info", "-Q", "celery,knowledge,events"]
     environment: *backend-env
+    volumes: ["documents_data:/app/storage"]
     depends_on:
       backend: {condition: service_healthy}
 
@@ -100,3 +102,4 @@ services:
 volumes:
   postgres_data:
   qdrant_data:
+  documents_data:
