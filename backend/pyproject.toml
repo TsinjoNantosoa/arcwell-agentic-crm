@@ -33,10 +33,10 @@ dependencies = [
 dev = [
   "aiosqlite>=0.20",
   "pytest>=8.3",
-  "pytest-asyncio>=0.25",
+  "pytest-asyncio>=0.26",
   "pytest-cov>=6.0",
   "ruff>=0.9",
-  "mypy>=1.14",
+  "mypy>=2.0",
   "types-PyJWT>=1.7",
 ]
 
@@ -75,11 +75,16 @@ disable_error_code = [
   "no-untyped-call",
   "no-untyped-def",
   "return-value",
+  "untyped-decorator",
   "unused-ignore",
 ]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+# The application shares one database pool, so tests must share one event loop.
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+pythonpath = ["."]
 testpaths = ["tests"]
 addopts = "-q --disable-warnings"
 

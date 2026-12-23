@@ -118,14 +118,19 @@ async def test_cross_tenant_resources_are_invisible(client, manager_headers) -> 
     suffix = new_id()
     org_id, user_id, account_id, contact_id, lead_id, approval_id, call_id, document_id = (f"{prefix}-{suffix}" for prefix in ("org-b", "user-b", "account-b", "contact-b", "lead-b", "approval-b", "call-b", "doc-b"))
     async with SessionFactory() as session:
+        # The models declare no ORM relationships, so parents are flushed first.
         session.add(Organization(id=org_id, name="Tenant B", slug=f"tenant-b-{suffix}", status="ACTIVE"))
+        await session.flush()
         session.add(User(id=user_id, organization_id=org_id, name="Tenant B Manager", email=f"manager-{suffix}@b.test", password_hash="unused", role="MANAGER", is_active=True))
         session.add(Account(id=account_id, organization_id=org_id, name="Private B", industry="Private", website="", location="", employees=1, status="Prospect", pipeline_value=0, score=0, last_activity="Never", description=""))
+        await session.flush()
         session.add(Contact(id=contact_id, organization_id=org_id, account_id=account_id, first_name="Private", last_name="Contact", job_title="", email=f"contact-{suffix}@b.test", phone="", is_primary=True))
         session.add(Lead(id=lead_id, organization_id=org_id, account_id=account_id, first_name="Private", last_name="Lead", email=f"lead-{suffix}@b.test", phone="", job_title="", source="Test", status="CONTACTED", score=50, last_activity="Never", location=""))
+        await session.flush()
         session.add(ApprovalRequest(id=approval_id, organization_id=org_id, resource_type="Lead", resource_id=lead_id, resource_label="Private Lead", action_type="Change status", requested_by="AI", current_value="CONTACTED", proposed_value="QUALIFIED", reason="private", confidence=0.9, tool_name="update_lead_proposal", tool_arguments={"lead_id": lead_id}, risk_level="MEDIUM", policy_checks=[], evidence=[], status="PENDING", request_id=f"req-{suffix}", correlation_id=f"corr-{suffix}", execution_status="NOT_STARTED"))
         session.add(Call(id=call_id, organization_id=org_id, account_id=account_id, contact_id=contact_id, sales_agent_id=user_id, occurred_at=datetime.now(UTC), duration_seconds=60, provider="test", sentiment="NEUTRAL", intent="LOW", disposition="NONE", follow_up_required=False, status="NEW", summary="", objections=[], quality={}, confidence=0, request_id=f"req-call-{suffix}", correlation_id=f"corr-call-{suffix}", proposed_actions=[]))
         session.add(KnowledgeDocument(id=document_id, organization_id=org_id, filename="tenant-b-secret.txt", mime_type="text/plain", size_bytes=6, status="Indexed", chunk_count=1, uploaded_by=user_id, uploader_name="B", access_level="Sales", storage_path="unused", checksum="b" * 64, content_text="secret"))
+        await session.flush()
         session.add(KnowledgeChunk(id=new_id(), organization_id=org_id, document_id=document_id, filename="tenant-b-secret.txt", page=1, chunk_index=0, text="tenant b secret evidence", access_level="Sales", checksum="c" * 64))
         await session.commit()
     assert (await client.get(f"/api/v1/leads/{lead_id}", headers=manager_headers)).status_code == 404

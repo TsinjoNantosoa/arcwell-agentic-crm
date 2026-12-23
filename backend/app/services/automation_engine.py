@@ -26,7 +26,7 @@ class AutomationLeadPayload(BaseModel):  # type: ignore[misc]
     engagement_score: int = Field(default=50, ge=0, le=100)
     semantic_score: int = Field(default=50, ge=0, le=100)
 
-    @field_validator("email")  # type: ignore[misc]
+    @field_validator("email")  # type: ignore[untyped-decorator]
     @classmethod
     def valid_email(cls, value: str) -> str:
         normalized = value.strip().lower()
